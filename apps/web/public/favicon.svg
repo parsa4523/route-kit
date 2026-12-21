@@ -1,4 +1,40 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" fill="none">
-  <rect width="32" height="32" rx="4" fill="#171717"/>
-  <path d="M9 10h6a4 4 0 0 1 4 4v8m0 0-3-3m3 3 3-3M9 22h4" stroke="#fafafa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  <defs>
+    <linearGradient id="rk-bg" x1="0" y1="0" x2="32" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e1e21"/>
+      <stop offset="100%" stop-color="#0c0c0e"/>
+    </linearGradient>
+    <radialGradient id="rk-glow" cx="23.5" cy="8.5" r="11.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#34d399" stop-opacity="0.34"/>
+      <stop offset="45%" stop-color="#34d399" stop-opacity="0.1"/>
+      <stop offset="100%" stop-color="#34d399" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="rk-rim" x1="16" y1="0" x2="16" y2="32" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#ffffff" stop-opacity="0.2"/>
+      <stop offset="100%" stop-color="#ffffff" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="rk-route" x1="8.5" y1="22" x2="23.5" y2="8.5" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#fafafa"/>
+      <stop offset="62%" stop-color="#fafafa"/>
+      <stop offset="100%" stop-color="#34d399"/>
+    </linearGradient>
+  </defs>
+  <rect width="32" height="32" rx="8" fill="url(#rk-bg)"/>
+  <rect width="32" height="32" rx="8" fill="url(#rk-glow)"/>
+  <rect x="0.5" y="0.5" width="31" height="31" rx="7.5" stroke="url(#rk-rim)"/>
+  <path
+    d="M12.2 23.5H18C21.038 23.5 23.5 21.038 23.5 18V12.4"
+    stroke="#fafafa"
+    stroke-opacity="0.2"
+    stroke-width="2.1"
+    stroke-linecap="round"
+  />
+  <path
+    d="M8.5 19.8V14C8.5 10.962 10.962 8.5 14 8.5H19.6"
+    stroke="url(#rk-route)"
+    stroke-width="2.8"
+    stroke-linecap="round"
+  />
+  <circle cx="8.5" cy="23.5" r="2.75" stroke="#fafafa" stroke-width="2.2"/>
+  <circle cx="23.5" cy="8.5" r="3" fill="#34d399"/>
 </svg>

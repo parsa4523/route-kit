@@ -15,6 +15,7 @@ import {
   Settings2Icon,
 } from "lucide-react";
 
+import { BrandIcon } from "@/components/brand-icon";
 import { VenueAvatar } from "@/components/venue-avatar";
 
 import { ModeToggle } from "./mode-toggle";
@@ -116,28 +117,7 @@ const Header = ({
         <div className="flex items-center gap-2.5">
           <Link className="group flex items-center gap-2.5 outline-none" to="/">
             <span className="bg-surface-well border-border group-hover:border-foreground/20 flex size-8 items-center justify-center rounded-full border transition-all duration-200 group-active:scale-95">
-              <svg
-                aria-hidden="true"
-                className="text-foreground size-4"
-                fill="none"
-                viewBox="0 0 24 24"
-              >
-                <circle cx="6.5" cy="17.5" fill="currentColor" r="2.2" />
-                <circle cx="17.5" cy="6.5" fill="currentColor" r="2.2" />
-                <path
-                  d="M8.5 15.5C11.5 12.5 12.5 11.5 15.5 8.5"
-                  stroke="currentColor"
-                  strokeLinecap="round"
-                  strokeWidth="2"
-                />
-                <circle
-                  cx="17.5"
-                  cy="17.5"
-                  fill="currentColor"
-                  fillOpacity="0.35"
-                  r="1.8"
-                />
-              </svg>
+              <BrandIcon className="size-[18px]" />
             </span>
             <span className="text-foreground text-[15px] font-semibold tracking-tight">
               route-kit
