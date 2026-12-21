@@ -46,6 +46,7 @@ import {
   AnimatedPercent,
   AnimatedRate,
 } from "@/components/animated-number";
+import { FormattedAmountInput } from "@/components/formatted-amount-input";
 import Header from "@/components/header";
 import { NodePicker } from "@/components/node-picker";
 import { RouteCard } from "@/components/route-card";
@@ -68,20 +69,6 @@ const RANK_TABS: { id: RankBy; label: string }[] = [
   { id: "fastest", label: "Fastest" },
   { id: "balanced", label: "Balanced" },
 ];
-
-const SANITIZE_AMOUNT_REGEX = /[^0-9.]/gu;
-
-const sanitizeNumericInput = (raw: string): string => {
-  const cleaned = raw.replaceAll(SANITIZE_AMOUNT_REGEX, "");
-  const firstDot = cleaned.indexOf(".");
-  if (firstDot === -1) {
-    return cleaned;
-  }
-  return (
-    cleaned.slice(0, firstDot + 1) +
-    cleaned.slice(firstDot + 1).replaceAll(".", "")
-  );
-};
 
 const collectCleanedRpcs = (
   customRpcs: Partial<Record<EvmChainId, string>>
@@ -266,15 +253,10 @@ const SwapLegCard = ({
 
     if (isActiveLeg) {
       return (
-        <input
-          aria-label={`${label} amount`}
-          autoComplete="off"
-          className="text-foreground placeholder:text-subtle-foreground w-full min-w-0 bg-transparent text-[34px] leading-none font-medium tracking-tight tabular-nums outline-none sm:text-[40px]"
+        <FormattedAmountInput
+          ariaLabel={`${label} amount`}
           id={inputId}
-          inputMode="decimal"
-          onChange={(e) => onAmountChange(sanitizeNumericInput(e.target.value))}
-          placeholder="0"
-          type="text"
+          onChange={onAmountChange}
           value={amount}
         />
       );
