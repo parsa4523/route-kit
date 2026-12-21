@@ -1,85 +1,81 @@
-# route-kit
+# `route-kit`
 
-This project was created with [Better-T-Stack](https://github.com/AmanVarshney01/create-better-t-stack), a modern TypeScript stack that combines React, TanStack Router, Hono, and more.
+An open-source, multi-venue **CeFi + DeFi** transfer and fiat-to-wallet route optimizer powered by direct EVM smart-contract reads (`viem` + `Multicall3`), live CEX L2 orderbook walking, and **Batched Lazy Shortest Path (`LazySP`)** search — designed to run end-to-end on **$0/month** infrastructure.
 
-## Features
+## Highlights
 
-- **TypeScript** - For type safety and improved developer experience
-- **TanStack Router** - File-based routing with full type safety
-- **TailwindCSS** - Utility-first CSS for rapid UI development
-- **Shared UI package** - shadcn/ui primitives live in `packages/ui`
-- **Hono** - Lightweight, performant server framework
-- **Bun** - Runtime environment
-- **Turborepo** - Optimized monorepo build system
+- **Full bidirectional routing:** `Bank <-> CEX <-> Wallet`, `CEX <-> CEX`, and `Wallet <-> Wallet`.
+- **Exact-In & Exact-Out modes:** Spend `X` to maximize received at destination, or receive exact `Y` via bracketed binary search (`< 0.01%` tolerance) to minimize total spent.
+- **Direct on-chain reads (zero DEX aggregator APIs):** Quotes Uniswap v3 (`QuoterV2` across fee tiers `100 / 500 / 3000 / 10000`), Uniswap v2, and Aerodrome (volatile & Solidly stable `x^3y + y^3x = k`) plus OP Stack `GasPriceOracle.getL1Fee()` and Arbitrum `ArbGasInfo` in **1 `Multicall3` `eth_call` per chain** over keyless public RPCs with `viem` `fallback()`.
+- **Custom ERC-20 token resolution:** Pass any `0x...` ERC-20 address on Ethereum, Arbitrum, Base, or Optimism — resolved in a single `Multicall3` call (`symbol()`, `decimals()`, hub quotes).
+- **Regional + Global CEXs:** Wallex, Bitpin, Pingi (`IRT`/Toman normalized) + Kraken (`USD`, `EUR`, crypto) using keyless public endpoints, `Decimal` L2 orderbook VWAP walking (taker & maker modes), and versioned fallback snapshots.
+- **3-Stage Search Pipeline:**
+  1. **Depth-Limited Hub-Asset Pruning** (`USDT`, `USDC`, `ETH`, `WBTC` + query endpoints) + pre-fetch filter skipping (unchecked exchanges trigger 0 HTTP calls).
+  2. **Modified Dijkstra + Penalty-Based Top-K** using optimistic lower bounds (0 RPC/orderbook calls in Stage 2) and `1.08x` soft venue penalties for genuinely diverse routes.
+  3. **Batched LazySP:** Deduplicates & batch-quotes dynamic edges in parallel and automatically re-ranks runner-ups if live slippage degrades an optimistic winner.
 
-## Getting Started
+## Monorepo Layout
 
-First, install the dependencies:
+```text
+route-kit/
+├── packages/
+│   ├── core/        # @route-kit/core — strictly isomorphic routing engine, adapters, viem/Multicall3 quoters
+│   ├── cli/         # @route-kit/cli  — terminal CLI (commander + picocolors)
+│   ├── ui/          # @route-kit/ui   — shared shadcn / Base UI + Tailwind v4 components
+│   └── config/      # @route-kit/config — shared TypeScript presets
+└── apps/
+    ├── server/      # Hono API + Cloudflare Workers Edge Cache (CloudflareCacheStore)
+    └── web/         # Vite + React 19 + TanStack Router SPA (typed hc<AppType> client)
+```
+
+## Quick Start
 
 ```bash
 bun install
-```
-
-Then, run the development server:
-
-```bash
+bun run build
 bun run dev
 ```
 
-Open [http://localhost:3001](http://localhost:3001) in your browser to see the web application.
-The API is running at [http://localhost:3000](http://localhost:3000).
+- Web UI: `http://localhost:3001`
+- Hono API: `http://localhost:3000` (`/api/health`, `/api/meta`, `/api/quote`)
 
-## UI Customization
-
-React web apps in this stack share shadcn/ui primitives through `packages/ui`.
-
-- Change design tokens and global styles in `packages/ui/src/styles/globals.css`
-- Update shared primitives in `packages/ui/src/components/*`
-- Adjust shadcn aliases or style config in `packages/ui/components.json` and `apps/web/components.json`
-
-### Add more shared components
-
-Run this from the project root to add more primitives to the shared UI package:
+## CLI Usage
 
 ```bash
-npx shadcn@latest add accordion dialog popover sheet table -c packages/ui
+# Fiat to L2 wallet (restricted to exchanges where you hold accounts)
+bun packages/cli/dist/index.mjs quote 50000000 bank:IRT wallet:base:ETH --exchanges wallex,bitpin
+
+# Exact-Out mode: receive exact 50 USDC on Arbitrum from USD bank
+bun packages/cli/dist/index.mjs quote 50 bank:USD wallet:arbitrum:USDC --mode exact-out
+
+# Pure DeFi cross-chain routing with JSON output
+bun packages/cli/dist/index.mjs quote 1000 wallet:arbitrum:USDC wallet:base:ETH --rank fastest --defi-only --json
+
+# Inspect supported exchanges, chains, DEXs, bridges, and presets
+bun packages/cli/dist/index.mjs meta
 ```
 
-Import shared components like this:
+## API Contract (`apps/server`)
 
-```tsx
-import { Button } from "@route-kit/ui/components/button";
+| Endpoint | Method | Purpose | Cache |
+| :-- | :-- | :-- | :-- |
+| `/api/health` | `GET` | Liveness + per-adapter circuit-breaker status | `no-store` |
+| `/api/meta` | `GET` | Supported exchanges, chains, DEXs, bridges, fiat rails, presets | `max-age=300` |
+| `/api/quote` | `GET` | Compute top-K routes (`?from=&to=&amount=&mode=&rankBy=&exchanges=&chains=&dexes=&bridges=&defiOnly=`) | `max-age=15, swr=30` |
+
+## Testing & Verification
+
+```bash
+bun run check        # Ultracite (Oxlint + Oxfmt)
+bun run check-types  # Strict TypeScript across all workspaces
+bun test             # Unit & fixture tests (orderbook, AMM bigint, Dijkstra, LazySP, Exact-Out, Multicall3, Zod fixtures, Hono API, CLI)
+bun run build        # Build core, CLI, server, and web SPA
+
+# Opt-in live network & public RPC integration test
+LIVE_TESTS=1 bun test
 ```
 
-### Add app-specific blocks
+## $0/month Deployment
 
-If you want to add app-specific blocks instead of shared primitives, run the shadcn CLI from `apps/web`.
-
-## Environment Configuration
-
-Each app owns its environment schema in `.env.schema`. Varlock generates `src/env.ts` during installation. Run `bun run env:generate` after changing a schema. Commit schemas, and keep secrets in ignored env files or your deployment platform.
-
-Import the generated `ENV` accessor in application code. Shared database and auth packages receive configuration or initialized clients from the application. See [Varlock's monorepo guide](https://varlock.dev/guides/monorepos/).
-
-Bun's automatic env loading is disabled in `bunfig.toml`. The framework integration or server bootstrap loads Varlock. Node deployments must include Varlock and its dependencies alongside the app schema.
-
-Run standalone Node/Bun tools that use Varlock from the owning app directory so they load that app's schema and env files. `env:generate` only generates TypeScript files; it does not initialize environment values in a subsequent command.
-
-## Project Structure
-
-```
-route-kit/
-├── apps/
-│   ├── web/         # Frontend application (React + TanStack Router)
-│   └── server/      # Backend API (Hono)
-├── packages/
-│   ├── ui/          # Shared shadcn/ui components and styles
-```
-
-## Available Scripts
-
-- `bun run dev`: Start all applications in development mode
-- `bun run build`: Build all applications
-- `bun run dev:web`: Start only the web application
-- `bun run dev:server`: Start only the server
-- `bun run check-types`: Check TypeScript types across all apps
+- **API (`apps/server`):** Cloudflare Workers free tier (`apps/server/wrangler.jsonc`, `.github/workflows/deploy-server.yml`) using `caches.default` Edge Cache.
+- **Web (`apps/web`):** GitHub Pages static SPA (`.github/workflows/deploy-web.yml`) with `VITE_BASE_PATH` and `404.html` SPA fallback.

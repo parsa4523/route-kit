@@ -1,0 +1,284 @@
+import { describe, expect, it } from "bun:test";
+
+import {
+  createRouteEngine,
+  parseAcrossSuggestedFees,
+  parseBitpinCurrencies,
+  parseBitpinMarkets,
+  parseBitpinOrderbook,
+  parseKrakenDepth,
+  parseKrakenTickers,
+  parsePingiCoinsSsr,
+  parsePingiFeesSsr,
+  parseWallexDepth,
+  parseWallexMarkets,
+} from "../src/index";
+
+describe("Adapter Zod fixture parsers", () => {
+  it("parses Wallex markets (TMN -> IRT normalization + isZeroFee) and depth", () => {
+    const marketsFixture = {
+      result: {
+        symbols: {
+          USDTTMN: {
+            symbol: "USDTTMN",
+            baseAsset: "USDT",
+            quoteAsset: "TMN",
+            isZeroFee: true,
+            stats: {
+              bidPrice: "85000",
+              askPrice: "85100",
+              lastPrice: "85050",
+              "24h_quoteVolume": "12500000000",
+            },
+          },
+          ETHUSDT: {
+            symbol: "ETHUSDT",
+            baseAsset: "ETH",
+            quoteAsset: "USDT",
+            stats: {
+              bidPrice: "3200",
+              askPrice: "3205",
+              lastPrice: "3202",
+            },
+          },
+        },
+      },
+    };
+
+    const tickers = parseWallexMarkets(marketsFixture);
+    expect(tickers.length).toBe(2);
+    const usdtIrt = tickers.find((t) => t.pair === "USDTTMN");
+    expect(usdtIrt?.quote).toBe("IRT");
+    expect(usdtIrt?.isZeroFee).toBe(true);
+
+    const depth = parseWallexDepth(
+      {
+        result: {
+          ask: [
+            { price: "85100", quantity: "500" },
+            { price: "85200", quantity: "1000" },
+          ],
+          bid: [{ price: "85000", quantity: "400" }],
+        },
+      },
+      "USDTTMN",
+      "USDT",
+      "IRT"
+    );
+    expect(depth.asks.length).toBe(2);
+    expect(depth.bids[0]?.price).toBe("85000");
+  });
+
+  it("parses Bitpin markets, orderbook, and currency network fees", () => {
+    const markets = parseBitpinMarkets({
+      results: [
+        {
+          code: "USDT_IRT",
+          currency1: { code: "USDT" },
+          currency2: { code: "IRT" },
+          price: "85020",
+          tradable: true,
+        },
+        {
+          code: "DISABLED_IRT",
+          currency1: { code: "FOO" },
+          currency2: { code: "IRT" },
+          price: "100",
+          tradable: false,
+        },
+      ],
+    });
+    expect(markets.length).toBe(1);
+    expect(markets[0]?.base).toBe("USDT");
+    expect(markets[0]?.quote).toBe("IRT");
+
+    const book = parseBitpinOrderbook(
+      {
+        asks: [
+          ["85050", "300"],
+          ["85150", "600"],
+        ],
+        bids: [["84980", "250"]],
+      },
+      "USDT_IRT",
+      "USDT",
+      "IRT"
+    );
+    expect(book.asks.length).toBe(2);
+    expect(book.bids[0]?.quantity).toBe("250");
+
+    const nets = parseBitpinCurrencies({
+      results: [
+        {
+          code: "USDT",
+          networks: [
+            {
+              code: "TRC20",
+              withdraw_fee: "1.1",
+              min_withdraw: "10",
+              deposit_enable: true,
+              withdraw_enable: true,
+            },
+            {
+              code: "ARBITRUM",
+              withdraw_fee: "0.55",
+              min_withdraw: "10",
+              deposit_enable: true,
+              withdraw_enable: false,
+            },
+          ],
+        },
+      ],
+    });
+    expect(nets.length).toBe(2);
+    expect(nets[0]?.chain).toBe("tron");
+    expect(nets[1]?.chain).toBe("arbitrum");
+    expect(nets[1]?.withdrawActive).toBe(false);
+  });
+
+  it("parses Pingi SSR HTML for coins (including Rial -> IRT) and fee table", () => {
+    const coinsHtml = `<!doctype html><html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(
+      {
+        props: {
+          pageProps: {
+            coins: [
+              {
+                symbol: "USDT",
+                priceRial: 851_000,
+                priceUsdt: 1,
+              },
+              {
+                symbol: "ETH",
+                buyPrice: 272_500_000,
+                sellPrice: 271_500_000,
+                priceUsdt: 3201,
+              },
+            ],
+          },
+        },
+      }
+    )}</script></body></html>`;
+
+    const tickers = parsePingiCoinsSsr(coinsHtml);
+    const usdtIrt = tickers.find((t) => t.base === "USDT" && t.quote === "IRT");
+    expect(usdtIrt).toBeDefined();
+    expect(Number(usdtIrt?.last)).toBeCloseTo(85_100, 1);
+
+    const feesHtml = `<!doctype html><html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(
+      {
+        props: {
+          pageProps: {
+            fees: [
+              {
+                symbol: "USDT",
+                networks: [
+                  {
+                    network: "TRC20",
+                    networkFee: "1.25",
+                    minimumWithdraw: "10",
+                    depositActive: true,
+                    withdrawActive: true,
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      }
+    )}</script></body></html>`;
+
+    const fees = parsePingiFeesSsr(feesHtml);
+    expect(fees.length).toBe(1);
+    expect(fees[0]?.chain).toBe("tron");
+    expect(fees[0]?.withdrawFee).toBe("1.25");
+  });
+
+  it("parses Kraken tickers and depth snapshots", () => {
+    const tickers = parseKrakenTickers({
+      error: [],
+      result: {
+        XETHZUSD: {
+          a: ["3202.5", "10", "10.000"],
+          b: ["3201.0", "8", "8.000"],
+          c: ["3201.5", "0.5"],
+          v: ["1000", "25000"],
+        },
+        USDTZUSD: {
+          a: ["1.0001", "50000", "50000"],
+          b: ["0.9999", "50000", "50000"],
+          c: ["1.0000", "100"],
+        },
+      },
+    });
+    expect(tickers.length).toBe(2);
+    const eth = tickers.find((t) => t.base === "ETH" && t.quote === "USD");
+    expect(eth?.ask).toBe("3202.5");
+
+    const depth = parseKrakenDepth(
+      {
+        error: [],
+        result: {
+          XETHZUSD: {
+            asks: [["3202.5", "12.5", 1_700_000_000]],
+            bids: [["3201.0", "9.0", 1_700_000_000]],
+          },
+        },
+      },
+      "XETHZUSD",
+      "ETH",
+      "USD"
+    );
+    expect(depth.asks[0]?.quantity).toBe("12.5");
+  });
+
+  it("parses Across suggested-fees payload", () => {
+    const parsed = parseAcrossSuggestedFees({
+      totalRelayFee: {
+        pct: "500000000000000",
+        total: "450000",
+      },
+      estimatedFillTimeSec: 12,
+      isAmountTooLow: false,
+    });
+    expect(parsed.relayFeeRaw).toBe(450_000n);
+    expect(parsed.estimatedFillTimeSec).toBe(12);
+    expect(parsed.isAmountTooLow).toBe(false);
+  });
+});
+
+describe("RouteEngine end-to-end with graceful degradation & filter skipping", () => {
+  it("skips unselected exchanges (0 HTTP calls to excluded CEXs) and degrades cleanly on network failure", async () => {
+    const requestedUrls: string[] = [];
+
+    const engine = createRouteEngine({
+      fetchFn: (input) => {
+        const url = String(input);
+        requestedUrls.push(url);
+        return Promise.reject(new Error("Simulated datacenter geo-block"));
+      },
+    });
+
+    const response = await engine.quote({
+      from: "bank:IRT",
+      to: "wallet:tron:USDT",
+      amount: "50000000",
+      mode: "exact-in",
+      filters: {
+        includeExchanges: ["wallex"],
+      },
+    });
+
+    // Should NEVER have touched bitpin, pingi, or kraken
+    expect(requestedUrls.some((u) => u.includes("bitpin"))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes("pingi"))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes("kraken"))).toBe(false);
+    expect(requestedUrls.some((u) => u.includes("wallex"))).toBe(true);
+
+    // Should still return a fallback route and report wallex as degraded
+    expect(response.routes.length).toBeGreaterThanOrEqual(1);
+    expect(
+      response.telemetry.degradedAdapters.some((d) => d.adapter === "wallex")
+    ).toBe(true);
+    expect(response.routes[0]?.confidence).not.toBe("live");
+  });
+});

@@ -2,15 +2,21 @@
   "name": "server",
   "type": "module",
   "main": "src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./app": "./src/app.ts"
+  },
   "scripts": {
     "build": "tsdown",
     "check-types": "tsc --noEmit",
+    "test": "bun test",
     "compile": "bun build --compile --no-compile-autoload-dotenv --minify --sourcemap --bytecode ./src/index.ts --outfile server",
     "dev": "bun run --hot src/index.ts",
     "start": "bun run dist/index.mjs",
     "env:generate": "varlock codegen"
   },
   "dependencies": {
+    "@route-kit/core": "workspace:*",
     "hono": "^5.0.3",
     "varlock": "catalog:",
     "zod": "catalog:"

@@ -1,22 +1,22 @@
-import { Hono } from "hono";
-import { cors } from "hono/cors";
-import { logger } from "hono/logger";
-
+import { createServerApp } from "./app";
 import { ENV } from "./env.server";
 
-const app = new Hono();
+const getLocalCorsOrigin = (): string => {
+  try {
+    return ENV.CORS_ORIGIN || "*";
+  } catch {
+    return "*";
+  }
+};
 
-app.use(logger());
-app.use(
-  "/*",
-  cors({
-    origin: ENV.CORS_ORIGIN,
-    allowMethods: ["GET", "POST", "OPTIONS"],
-  }),
-);
-
-app.get("/", (c) => {
-  return c.text("OK");
+const app = createServerApp({
+  fallbackCorsOrigin: getLocalCorsOrigin(),
 });
 
-export default app;
+export type { AppType } from "./app";
+
+export default {
+  fetch: app.fetch,
+  port: Number(process.env.PORT ?? 3000),
+  idleTimeout: 30,
+};

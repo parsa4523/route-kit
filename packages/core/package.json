@@ -1,0 +1,28 @@
+{
+  "name": "@route-kit/core",
+  "version": "0.1.0",
+  "type": "module",
+  "main": "./dist/index.mjs",
+  "types": "./dist/index.d.mts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.mts",
+      "import": "./dist/index.mjs"
+    }
+  },
+  "scripts": {
+    "build": "tsdown",
+    "check-types": "tsc --noEmit",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "decimal.js": "^10.5.0",
+    "viem": "^2.31.0",
+    "zod": "catalog:"
+  },
+  "devDependencies": {
+    "@route-kit/config": "workspace:*",
+    "tsdown": "^0.23.10",
+    "typescript": "catalog:"
+  }
+}

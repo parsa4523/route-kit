@@ -1,0 +1,25 @@
+{
+  "name": "@route-kit/cli",
+  "version": "0.1.0",
+  "bin": {
+    "route-kit": "./dist/index.mjs"
+  },
+  "type": "module",
+  "scripts": {
+    "build": "tsdown",
+    "check-types": "tsc --noEmit",
+    "start": "bun run src/index.ts",
+    "test": "bun test"
+  },
+  "dependencies": {
+    "@route-kit/core": "workspace:*",
+    "commander": "^14.0.0",
+    "picocolors": "^1.1.1"
+  },
+  "devDependencies": {
+    "@route-kit/config": "workspace:*",
+    "@types/bun": "catalog:",
+    "tsdown": "^0.23.10",
+    "typescript": "catalog:"
+  }
+}
