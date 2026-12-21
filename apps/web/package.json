@@ -12,6 +12,7 @@
     "env:generate": "varlock codegen"
   },
   "dependencies": {
+    "@number-flow/react": "^0.6.2",
     "@route-kit/core": "workspace:*",
     "@route-kit/ui": "workspace:*",
     "@tailwindcss/vite": "^4.3.5",

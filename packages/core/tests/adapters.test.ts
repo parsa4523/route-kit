@@ -193,6 +193,92 @@ describe("Adapter Zod fixture parsers", () => {
     expect(fees[0]?.withdrawFee).toBe("1.25");
   });
 
+  it("parses Pingi React Query dehydratedState SSR format for markets and flat fees", () => {
+    const dehydratedCoinsHtml = `<!doctype html><html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(
+      {
+        props: {
+          pageProps: {
+            dehydratedState: {
+              mutations: [],
+              queries: [
+                {
+                  queryKey: ["markets"],
+                  state: {
+                    data: {
+                      USDT_IRT: {
+                        currency: "USDT",
+                        market_to: "IRT",
+                        current_price: 289_306,
+                        market_volume: "14992296186",
+                      },
+                      ETH_USDT: {
+                        currency: "ETH",
+                        market_to: "USDT",
+                        current_price: 1476.98,
+                      },
+                    },
+                  },
+                },
+              ],
+            },
+          },
+        },
+      }
+    )}</script></body></html>`;
+
+    const tickers = parsePingiCoinsSsr(dehydratedCoinsHtml);
+    expect(tickers.length).toBe(2);
+    const usdtIrt = tickers.find((t) => t.pair === "USDT_IRT");
+    expect(usdtIrt?.last).toBe("289306");
+    expect(usdtIrt?.quote).toBe("IRT");
+
+    const dehydratedFeesHtml = `<!doctype html><html><body><script id="__NEXT_DATA__" type="application/json">${JSON.stringify(
+      {
+        props: {
+          pageProps: {
+            dehydratedState: {
+              mutations: [],
+              queries: [
+                {
+                  queryKey: ["fees"],
+                  state: {
+                    data: [
+                      {
+                        tickerSymbol: "USDT",
+                        blockChainTitle: "Tron",
+                        blockChainNetwork: "TRC-20",
+                        networkFee: "3.5000000000000",
+                        minimumWithdraw: "5.0000000000000",
+                        depositActive: true,
+                        withdrawActive: true,
+                      },
+                      {
+                        tickerSymbol: "ETH",
+                        blockChainTitle: "Ethereum",
+                        blockChainNetwork: "ERC-20",
+                        networkFee: "0.0020000000000",
+                        minimumWithdraw: "0.0100000000000",
+                        depositActive: true,
+                        withdrawActive: true,
+                      },
+                    ],
+                  },
+                },
+              ],
+            },
+          },
+        },
+      }
+    )}</script></body></html>`;
+
+    const fees = parsePingiFeesSsr(dehydratedFeesHtml);
+    expect(fees.length).toBe(2);
+    expect(fees[0]?.chain).toBe("tron");
+    expect(fees[0]?.withdrawFee).toBe("3.5");
+    expect(fees[1]?.chain).toBe("ethereum");
+    expect(fees[1]?.withdrawFee).toBe("0.002");
+  });
+
   it("parses Kraken tickers and depth snapshots", () => {
     const tickers = parseKrakenTickers({
       error: [],

@@ -34,6 +34,13 @@ const pingiCoinSchema = z.object({
   usdtPrice: z.union([z.string(), z.number()]).optional(),
 });
 
+const pingiDehydratedMarketSchema = z.object({
+  currency: z.string(),
+  market_to: z.string(),
+  current_price: z.union([z.string(), z.number()]),
+  market_volume: z.union([z.string(), z.number()]).optional(),
+});
+
 const pingiFeeNetworkSchema = z.object({
   network: z.string().optional(),
   code: z.string().optional(),
@@ -50,6 +57,17 @@ const pingiFeeCoinSchema = z.object({
   networks: z.array(pingiFeeNetworkSchema).optional(),
 });
 
+const pingiFlatFeeSchema = z.object({
+  tickerSymbol: z.string(),
+  blockChainTitle: z.string().optional(),
+  blockChainNetwork: z.string().optional(),
+  networkFee: z.union([z.string(), z.number()]).optional(),
+  minimumWithdraw: z.union([z.string(), z.number()]).optional(),
+  minimumDeposit: z.union([z.string(), z.number()]).optional(),
+  depositActive: z.boolean().optional(),
+  withdrawActive: z.boolean().optional(),
+});
+
 const extractEmbeddedJson = (htmlOrJson: string): unknown => {
   const trimmed = htmlOrJson.trim();
   if (trimmed.startsWith("{") || trimmed.startsWith("[")) {
@@ -62,6 +80,35 @@ const extractEmbeddedJson = (htmlOrJson: string): unknown => {
   throw new Error("Could not locate SSR JSON payload in Pingi HTML");
 };
 
+const extractDehydratedQueryData = (
+  payload: unknown,
+  targetKey: string
+): unknown => {
+  if (!payload || typeof payload !== "object") {
+    return null;
+  }
+  const root = payload as {
+    props?: {
+      pageProps?: {
+        dehydratedState?: {
+          queries?: {
+            queryKey?: unknown[];
+            state?: { data?: unknown };
+          }[];
+        };
+      };
+    };
+  };
+  const queries = root.props?.pageProps?.dehydratedState?.queries;
+  if (!Array.isArray(queries)) {
+    return null;
+  }
+  const matched = queries.find(
+    (q) => Array.isArray(q.queryKey) && q.queryKey[0] === targetKey
+  );
+  return matched?.state?.data ?? null;
+};
+
 const findArrayByKey = (
   node: unknown,
   candidateKeys: string[],
@@ -71,12 +118,13 @@ const findArrayByKey = (
     return null;
   }
   if (Array.isArray(node)) {
-    return node;
+    return node.length > 0 ? node : null;
   }
   const record = node as Record<string, unknown>;
   for (const key of candidateKeys) {
-    if (Array.isArray(record[key])) {
-      return record[key] as unknown[];
+    const val = record[key];
+    if (Array.isArray(val) && val.length > 0) {
+      return val as unknown[];
     }
   }
   for (const val of Object.values(record)) {
@@ -88,6 +136,18 @@ const findArrayByKey = (
     }
   }
   return null;
+};
+
+const formatCleanDecimal = (raw: string | number | undefined): string => {
+  if (raw === undefined || raw === "") {
+    return "0";
+  }
+  try {
+    const dec = toDecimal(raw);
+    return formatDecimal(dec, 8);
+  } catch {
+    return "0";
+  }
 };
 
 /**
@@ -112,8 +172,64 @@ const normalizePingiToman = (
   return null;
 };
 
+const parseDehydratedMarketsDict = (
+  marketsDict: Record<string, unknown>
+): MarketTicker[] => {
+  const tickers: MarketTicker[] = [];
+  for (const [pairKey, rawEntry] of Object.entries(marketsDict)) {
+    const parsed = pingiDehydratedMarketSchema.safeParse(rawEntry);
+    if (!parsed.success) {
+      continue;
+    }
+    const entry = parsed.data;
+    const baseRaw = normalizeIranCurrency(entry.currency);
+    const base = baseRaw === "BTC" ? "WBTC" : baseRaw;
+    const quote = normalizeIranCurrency(entry.market_to);
+    const price = toDecimal(entry.current_price);
+    if (!isPositive(price)) {
+      continue;
+    }
+
+    const isIrt = quote === "IRT";
+    const halfSpread = isIrt ? "0.002" : "0.0015";
+    const decimals = isIrt ? 2 : 8;
+    const ask = price.mul(toDecimal(1).plus(halfSpread));
+    const bid = price.mul(toDecimal(1).minus(halfSpread));
+
+    tickers.push({
+      pair: pairKey || `${base}_${quote}`,
+      base,
+      quote,
+      bid: formatDecimal(bid, decimals),
+      ask: formatDecimal(ask, decimals),
+      last: formatDecimal(price, decimals),
+      volume24hQuote:
+        entry.market_volume === undefined
+          ? undefined
+          : String(entry.market_volume),
+      source: "live",
+    });
+  }
+  return tickers;
+};
+
 export const parsePingiCoinsSsr = (htmlOrJson: string): MarketTicker[] => {
   const payload = extractEmbeddedJson(htmlOrJson);
+
+  const dehydratedMarkets = extractDehydratedQueryData(payload, "markets");
+  if (
+    dehydratedMarkets &&
+    typeof dehydratedMarkets === "object" &&
+    !Array.isArray(dehydratedMarkets)
+  ) {
+    const dictTickers = parseDehydratedMarketsDict(
+      dehydratedMarkets as Record<string, unknown>
+    );
+    if (dictTickers.length > 0) {
+      return dictTickers;
+    }
+  }
+
   const rawList = findArrayByKey(payload, [
     "coins",
     "markets",
@@ -177,8 +293,49 @@ export const parsePingiCoinsSsr = (htmlOrJson: string): MarketTicker[] => {
   return tickers;
 };
 
+const parseFlatFeeList = (rawList: unknown[]): NetworkFeeSchedule[] => {
+  const schedules: NetworkFeeSchedule[] = [];
+  for (const item of rawList) {
+    const parsed = pingiFlatFeeSchema.safeParse(item);
+    if (!parsed.success) {
+      continue;
+    }
+    const entry = parsed.data;
+    const assetRaw = normalizeIranCurrency(entry.tickerSymbol);
+    const asset = assetRaw === "BTC" ? "WBTC" : assetRaw;
+    const chain =
+      normalizeChainName(entry.blockChainNetwork ?? "") ??
+      normalizeChainName(entry.blockChainTitle ?? "");
+    if (!chain) {
+      continue;
+    }
+    schedules.push({
+      asset,
+      chain,
+      withdrawFee: formatCleanDecimal(entry.networkFee),
+      minWithdraw: formatCleanDecimal(entry.minimumWithdraw),
+      minDeposit: formatCleanDecimal(entry.minimumDeposit),
+      depositActive: entry.depositActive ?? true,
+      withdrawActive: entry.withdrawActive ?? true,
+      estimatedWithdrawSeconds: chain === "ethereum" ? 300 : 150,
+      estimatedDepositSeconds: chain === "ethereum" ? 300 : 150,
+      source: "live",
+    });
+  }
+  return schedules;
+};
+
 export const parsePingiFeesSsr = (htmlOrJson: string): NetworkFeeSchedule[] => {
   const payload = extractEmbeddedJson(htmlOrJson);
+
+  const dehydratedFees = extractDehydratedQueryData(payload, "fees");
+  if (Array.isArray(dehydratedFees) && dehydratedFees.length > 0) {
+    const flatSchedules = parseFlatFeeList(dehydratedFees);
+    if (flatSchedules.length > 0) {
+      return flatSchedules;
+    }
+  }
+
   const rawList = findArrayByKey(payload, [
     "fees",
     "coins",
@@ -187,6 +344,11 @@ export const parsePingiFeesSsr = (htmlOrJson: string): NetworkFeeSchedule[] => {
   ]);
   if (!rawList) {
     return [];
+  }
+
+  const flatFallback = parseFlatFeeList(rawList);
+  if (flatFallback.length > 0) {
+    return flatFallback;
   }
 
   const schedules: NetworkFeeSchedule[] = [];
@@ -205,9 +367,9 @@ export const parsePingiFeesSsr = (htmlOrJson: string): NetworkFeeSchedule[] => {
       schedules.push({
         asset,
         chain,
-        withdrawFee: String(net.networkFee ?? "0"),
-        minWithdraw: String(net.minimumWithdraw ?? "0"),
-        minDeposit: String(net.minimumDeposit ?? "0"),
+        withdrawFee: formatCleanDecimal(net.networkFee),
+        minWithdraw: formatCleanDecimal(net.minimumWithdraw),
+        minDeposit: formatCleanDecimal(net.minimumDeposit),
         depositActive: net.depositActive ?? true,
         withdrawActive: net.withdrawActive ?? true,
         estimatedWithdrawSeconds: chain === "ethereum" ? 300 : 150,
@@ -240,17 +402,13 @@ export class PingiAdapter implements CexAdapter {
             "https://pingi.co/coins",
             runtime
           );
-          return parsePingiCoinsSsr(html);
+          const parsed = parsePingiCoinsSsr(html);
+          if (parsed.length === 0) {
+            throw new Error("Empty SSR market payload");
+          }
+          return parsed;
         }
       );
-      if (markets.length === 0) {
-        runtime.telemetry?.recordDegraded(
-          "pingi",
-          "Empty SSR market payload",
-          true
-        );
-        return FALLBACK_TICKERS.pingi;
-      }
       this.breaker.recordSuccess();
       return markets;
     } catch (error) {
@@ -310,17 +468,13 @@ export class PingiAdapter implements CexAdapter {
             "https://pingi.co/fee",
             runtime
           );
-          return parsePingiFeesSsr(html);
+          const parsed = parsePingiFeesSsr(html);
+          if (parsed.length === 0) {
+            throw new Error("Empty SSR fee payload");
+          }
+          return parsed;
         }
       );
-      if (schedules.length === 0) {
-        runtime.telemetry?.recordDegraded(
-          "pingi",
-          "Empty SSR fee payload",
-          true
-        );
-        return FALLBACK_NETWORK_FEES.pingi;
-      }
       this.breaker.recordSuccess();
       return schedules;
     } catch (error) {

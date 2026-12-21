@@ -11,21 +11,23 @@ import type {
   ExchangeId,
   RouteKitMeta,
 } from "@route-kit/core";
-import { Button } from "@route-kit/ui/components/button";
 import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@route-kit/ui/components/card";
-import { Checkbox } from "@route-kit/ui/components/checkbox";
-import { Label } from "@route-kit/ui/components/label";
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from "@route-kit/ui/components/dialog";
 import { Separator } from "@route-kit/ui/components/separator";
+import { cn } from "@route-kit/ui/lib/utils";
+import { CheckIcon } from "lucide-react";
 
+import { VenueAvatar } from "@/components/venue-avatar";
 import type { SavedVenuePreferences } from "@/lib/format";
 
 interface VenuePreferencesProps {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
   meta: RouteKitMeta;
   prefs: SavedVenuePreferences;
   onChange: (next: SavedVenuePreferences) => void;
@@ -34,7 +36,9 @@ interface VenuePreferencesProps {
 const toggleInArray = <T extends string>(list: T[], item: T): T[] =>
   list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
 
-export const VenuePreferences = ({
+export const VenuePreferencesDialog = ({
+  open,
+  onOpenChange,
   meta,
   prefs,
   onChange,
@@ -74,89 +78,80 @@ export const VenuePreferences = ({
     });
   };
 
+  const isAllPreset =
+    !prefs.defiOnly && prefs.exchanges.length === ALL_EXCHANGE_IDS.length;
+  const isIranPreset =
+    !prefs.defiOnly &&
+    prefs.exchanges.length === 3 &&
+    !prefs.exchanges.includes("kraken");
+  const isGlobalPreset =
+    !prefs.defiOnly &&
+    prefs.exchanges.length === 1 &&
+    prefs.exchanges[0] === "kraken";
+
+  const quickProfiles: {
+    id: "all" | "iran" | "global" | "defi";
+    label: string;
+    active: boolean;
+  }[] = [
+    { id: "all", label: "All Venues", active: isAllPreset },
+    { id: "iran", label: "Iranian CEXs", active: isIranPreset },
+    { id: "global", label: "Global CEX", active: isGlobalPreset },
+    { id: "defi", label: "DeFi Only", active: prefs.defiOnly },
+  ];
+
   return (
-    <Card>
-      <CardHeader>
-        <CardTitle>My Accounts &amp; Venues</CardTitle>
-        <CardDescription>
-          Unchecked exchanges are skipped before fetching — zero wasted API
-          calls.
-        </CardDescription>
-      </CardHeader>
-      <CardContent className="flex flex-col gap-4">
-        <div className="flex flex-wrap gap-1.5">
-          <Button
-            onClick={() => applyQuickPreset("all")}
-            size="xs"
-            type="button"
-            variant={
-              !prefs.defiOnly &&
-              prefs.exchanges.length === ALL_EXCHANGE_IDS.length
-                ? "default"
-                : "outline"
-            }
-          >
-            All
-          </Button>
-          <Button
-            onClick={() => applyQuickPreset("iran")}
-            size="xs"
-            type="button"
-            variant={
-              !prefs.defiOnly &&
-              prefs.exchanges.length === 3 &&
-              !prefs.exchanges.includes("kraken")
-                ? "default"
-                : "outline"
-            }
-          >
-            Iranian CEXs
-          </Button>
-          <Button
-            onClick={() => applyQuickPreset("global")}
-            size="xs"
-            type="button"
-            variant={
-              !prefs.defiOnly &&
-              prefs.exchanges.length === 1 &&
-              prefs.exchanges[0] === "kraken"
-                ? "default"
-                : "outline"
-            }
-          >
-            Global CEX
-          </Button>
-          <Button
-            onClick={() => applyQuickPreset("defi")}
-            size="xs"
-            type="button"
-            variant={prefs.defiOnly ? "default" : "outline"}
-          >
-            DeFi Only
-          </Button>
-        </div>
+    <Dialog onOpenChange={onOpenChange} open={open}>
+      <DialogContent className="max-w-[500px] p-0">
+        <DialogHeader>
+          <DialogTitle>Accounts &amp; Venues</DialogTitle>
+          <DialogDescription>
+            Unchecked exchanges are skipped before fetching — zero wasted API
+            calls.
+          </DialogDescription>
+        </DialogHeader>
 
-        <Separator />
+        <div className="flex flex-col gap-5 overflow-y-auto px-6 pb-6">
+          {/* Quick Profile Pills */}
+          <div className="flex flex-wrap gap-1.5">
+            {quickProfiles.map((profile) => (
+              <button
+                className={cn(
+                  "cursor-pointer rounded-full px-3.5 py-1.5 text-xs font-medium transition-all duration-150 active:scale-95",
+                  profile.active
+                    ? "bg-primary text-primary-foreground"
+                    : "bg-surface-chip text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
+                )}
+                key={profile.id}
+                onClick={() => applyQuickPreset(profile.id)}
+                type="button"
+              >
+                {profile.label}
+              </button>
+            ))}
+          </div>
 
-        <div className="flex flex-col gap-2">
-          <span className="text-muted-foreground text-xs font-medium">
-            Exchanges
-          </span>
-          <div className="grid grid-cols-2 gap-2">
-            {meta.exchanges.map((ex) => {
-              const checked =
-                !prefs.defiOnly && prefs.exchanges.includes(ex.id);
-              const id = `pref-ex-${ex.id}`;
-              return (
-                <Label
-                  className="cursor-pointer font-normal"
-                  htmlFor={id}
-                  key={ex.id}
-                >
-                  <Checkbox
-                    checked={checked}
-                    id={id}
-                    onCheckedChange={() => {
+          <Separator />
+
+          {/* Exchanges */}
+          <div className="flex flex-col gap-2.5">
+            <span className="text-muted-foreground text-xs font-medium">
+              Exchanges
+            </span>
+            <div className="grid grid-cols-2 gap-2">
+              {meta.exchanges.map((ex) => {
+                const checked =
+                  !prefs.defiOnly && prefs.exchanges.includes(ex.id);
+                return (
+                  <button
+                    className={cn(
+                      "flex cursor-pointer items-center justify-between rounded-2xl border px-3.5 py-2.5 text-left text-xs font-medium transition-all duration-150 active:scale-[0.98]",
+                      checked
+                        ? "border-foreground/18 bg-surface-elevated/80 text-foreground"
+                        : "border-border bg-surface-well text-muted-foreground hover:border-foreground/10 hover:text-foreground"
+                    )}
+                    key={ex.id}
+                    onClick={() => {
                       const nextEx = toggleInArray<ExchangeId>(
                         prefs.defiOnly ? [] : prefs.exchanges,
                         ex.id
@@ -167,64 +162,82 @@ export const VenuePreferences = ({
                         exchanges: nextEx,
                       });
                     }}
-                  />
-                  <span>{ex.name}</span>
-                </Label>
-              );
-            })}
+                    type="button"
+                  >
+                    <span className="flex items-center gap-2.5">
+                      <VenueAvatar size="sm" venue={ex.id} />
+                      <span>{ex.name}</span>
+                    </span>
+                    <span
+                      className={cn(
+                        "flex size-4 items-center justify-center rounded-full transition-all duration-150",
+                        checked
+                          ? "bg-primary text-primary-foreground scale-100"
+                          : "border-border scale-90 border opacity-40"
+                      )}
+                    >
+                      {checked ? (
+                        <CheckIcon className="size-2.5" strokeWidth={3} />
+                      ) : null}
+                    </span>
+                  </button>
+                );
+              })}
+            </div>
           </div>
-        </div>
 
-        <div className="flex flex-col gap-2">
-          <span className="text-muted-foreground text-xs font-medium">
-            Transit Chains
-          </span>
-          <div className="grid grid-cols-2 gap-2">
-            {meta.chains.map((chain) => {
-              const checked = prefs.chains.includes(chain.id);
-              const id = `pref-chain-${chain.id}`;
-              return (
-                <Label
-                  className="cursor-pointer font-normal"
-                  htmlFor={id}
-                  key={chain.id}
-                >
-                  <Checkbox
-                    checked={checked}
-                    id={id}
-                    onCheckedChange={() =>
+          {/* Transit Chains */}
+          <div className="flex flex-col gap-2.5">
+            <span className="text-muted-foreground text-xs font-medium">
+              Transit Chains
+            </span>
+            <div className="flex flex-wrap gap-2">
+              {meta.chains.map((chain) => {
+                const checked = prefs.chains.includes(chain.id);
+                return (
+                  <button
+                    className={cn(
+                      "flex cursor-pointer items-center gap-2 rounded-full border py-1.5 pr-3 pl-2 text-xs font-medium transition-all duration-150 active:scale-95",
+                      checked
+                        ? "border-foreground/18 bg-surface-elevated/80 text-foreground"
+                        : "border-border bg-surface-well text-muted-foreground hover:border-foreground/10 hover:text-foreground"
+                    )}
+                    key={chain.id}
+                    onClick={() =>
                       onChange({
                         ...prefs,
                         chains: toggleInArray<ChainId>(prefs.chains, chain.id),
                       })
                     }
-                  />
-                  <span>{chain.name}</span>
-                </Label>
-              );
-            })}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-2 gap-4">
-          <div className="flex flex-col gap-2">
-            <span className="text-muted-foreground text-xs font-medium">
-              DEX Protocols
-            </span>
-            <div className="flex flex-col gap-2">
-              {meta.dexes.map((dex) => {
-                const checked = prefs.dexes.includes(dex.id);
-                const id = `pref-dex-${dex.id}`;
-                return (
-                  <Label
-                    className="cursor-pointer font-normal"
-                    htmlFor={id}
-                    key={dex.id}
+                    type="button"
                   >
-                    <Checkbox
-                      checked={checked}
-                      id={id}
-                      onCheckedChange={() =>
+                    <VenueAvatar size="sm" venue={chain.id} />
+                    <span>{chain.name}</span>
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {/* DEX Protocols & Bridges */}
+          <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div className="flex flex-col gap-2">
+              <span className="text-muted-foreground text-xs font-medium">
+                DEX Protocols
+              </span>
+              <div className="flex flex-col gap-1.5">
+                {meta.dexes.map((dex) => {
+                  const checked = prefs.dexes.includes(dex.id);
+                  return (
+                    <button
+                      className={cn(
+                        "flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 text-xs font-medium transition-all duration-150 active:scale-[0.98]",
+                        checked
+                          ? "border-foreground/18 bg-surface-elevated/70 text-foreground"
+                          : "border-border bg-surface-well text-muted-foreground hover:text-foreground"
+                      )}
+                      key={dex.id}
+                      onClick={() =>
                         onChange({
                           ...prefs,
                           dexes: toggleInArray<DexProtocolId>(
@@ -233,32 +246,38 @@ export const VenuePreferences = ({
                           ),
                         })
                       }
-                    />
-                    <span>{dex.name}</span>
-                  </Label>
-                );
-              })}
+                      type="button"
+                    >
+                      <span className="flex items-center gap-2">
+                        <VenueAvatar size="xs" venue={dex.id} />
+                        <span>{dex.name}</span>
+                      </span>
+                      {checked ? (
+                        <CheckIcon className="text-foreground size-3.5" />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
-          </div>
 
-          <div className="flex flex-col gap-2">
-            <span className="text-muted-foreground text-xs font-medium">
-              Bridges
-            </span>
             <div className="flex flex-col gap-2">
-              {meta.bridges.map((bridge) => {
-                const checked = prefs.bridges.includes(bridge.id);
-                const id = `pref-bridge-${bridge.id}`;
-                return (
-                  <Label
-                    className="cursor-pointer font-normal"
-                    htmlFor={id}
-                    key={bridge.id}
-                  >
-                    <Checkbox
-                      checked={checked}
-                      id={id}
-                      onCheckedChange={() =>
+              <span className="text-muted-foreground text-xs font-medium">
+                Cross-Chain Bridges
+              </span>
+              <div className="flex flex-col gap-1.5">
+                {meta.bridges.map((bridge) => {
+                  const checked = prefs.bridges.includes(bridge.id);
+                  return (
+                    <button
+                      className={cn(
+                        "flex cursor-pointer items-center justify-between rounded-xl border px-3 py-2 text-xs font-medium transition-all duration-150 active:scale-[0.98]",
+                        checked
+                          ? "border-foreground/18 bg-surface-elevated/70 text-foreground"
+                          : "border-border bg-surface-well text-muted-foreground hover:text-foreground"
+                      )}
+                      key={bridge.id}
+                      onClick={() =>
                         onChange({
                           ...prefs,
                           bridges: toggleInArray<BridgeId>(
@@ -267,15 +286,23 @@ export const VenuePreferences = ({
                           ),
                         })
                       }
-                    />
-                    <span>{bridge.name}</span>
-                  </Label>
-                );
-              })}
+                      type="button"
+                    >
+                      <span className="flex items-center gap-2">
+                        <VenueAvatar size="xs" venue={bridge.id} />
+                        <span>{bridge.name}</span>
+                      </span>
+                      {checked ? (
+                        <CheckIcon className="text-foreground size-3.5" />
+                      ) : null}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
         </div>
-      </CardContent>
-    </Card>
+      </DialogContent>
+    </Dialog>
   );
 };

@@ -1,33 +1,26 @@
-import { EVM_CHAIN_IDS, getRouteKitMeta } from "@route-kit/core";
+import { NumberFlowGroup } from "@number-flow/react";
+import {
+  ALL_EXCHANGE_IDS,
+  EVM_CHAIN_IDS,
+  getRouteKitMeta,
+} from "@route-kit/core";
 import type {
+  AdapterHealthStatus,
   DemoPreset,
   EvmChainId,
-  ExchangeId,
   OrderType,
   QuoteMode,
+  QuoteRequest,
   QuoteResponse,
   RankBy,
   RouteKitMeta,
+  RouteResult,
 } from "@route-kit/core";
 import {
   Alert,
   AlertDescription,
   AlertTitle,
 } from "@route-kit/ui/components/alert";
-import { Badge } from "@route-kit/ui/components/badge";
-import { Button } from "@route-kit/ui/components/button";
-import {
-  Card,
-  CardContent,
-  CardDescription,
-  CardHeader,
-  CardTitle,
-} from "@route-kit/ui/components/card";
-import {
-  Collapsible,
-  CollapsibleContent,
-  CollapsibleTrigger,
-} from "@route-kit/ui/components/collapsible";
 import {
   Empty,
   EmptyDescription,
@@ -35,47 +28,592 @@ import {
   EmptyMedia,
   EmptyTitle,
 } from "@route-kit/ui/components/empty";
-import { Field, FieldGroup, FieldLabel } from "@route-kit/ui/components/field";
-import { Input } from "@route-kit/ui/components/input";
-import { Separator } from "@route-kit/ui/components/separator";
 import { Skeleton } from "@route-kit/ui/components/skeleton";
 import { Spinner } from "@route-kit/ui/components/spinner";
-import { Switch } from "@route-kit/ui/components/switch";
-import {
-  ToggleGroup,
-  ToggleGroupItem,
-} from "@route-kit/ui/components/toggle-group";
+import { cn } from "@route-kit/ui/lib/utils";
 import { createFileRoute } from "@tanstack/react-router";
 import {
   AlertCircleIcon,
-  ArrowUpDownIcon,
+  ArrowDownIcon,
   ChevronDownIcon,
-  ChevronUpIcon,
   CompassIcon,
-  SearchIcon,
-  SlidersHorizontalIcon,
   ZapIcon,
 } from "lucide-react";
 import { useEffect, useState } from "react";
 
+import {
+  AnimatedAmount,
+  AnimatedPercent,
+  AnimatedRate,
+} from "@/components/animated-number";
 import Header from "@/components/header";
 import { NodePicker } from "@/components/node-picker";
 import { RouteCard } from "@/components/route-card";
+import { SettingsDialog } from "@/components/settings-dialog";
 import { TelemetryStrip } from "@/components/telemetry-strip";
-import { VenuePreferences } from "@/components/venue-preferences";
+import { VenuePreferencesDialog } from "@/components/venue-preferences";
 import { fetchHealth, fetchMeta, fetchQuote } from "@/lib/api";
 import {
   extractAssetFromNodeId,
+  formatDuration,
+  formatVenueSubtitle,
+  getQuickAmountsForAsset,
   loadVenuePreferences,
   saveVenuePreferences,
 } from "@/lib/format";
 import type { SavedVenuePreferences } from "@/lib/format";
+
+const RANK_TABS: { id: RankBy; label: string }[] = [
+  { id: "cheapest", label: "Cheapest" },
+  { id: "fastest", label: "Fastest" },
+  { id: "balanced", label: "Balanced" },
+];
+
+const SANITIZE_AMOUNT_REGEX = /[^0-9.]/gu;
+
+const sanitizeNumericInput = (raw: string): string => {
+  const cleaned = raw.replaceAll(SANITIZE_AMOUNT_REGEX, "");
+  const firstDot = cleaned.indexOf(".");
+  if (firstDot === -1) {
+    return cleaned;
+  }
+  return (
+    cleaned.slice(0, firstDot + 1) +
+    cleaned.slice(firstDot + 1).replaceAll(".", "")
+  );
+};
+
+const collectCleanedRpcs = (
+  customRpcs: Partial<Record<EvmChainId, string>>
+): Partial<Record<EvmChainId, string>> | undefined => {
+  const cleaned: Partial<Record<EvmChainId, string>> = {};
+  for (const chain of EVM_CHAIN_IDS) {
+    const url = customRpcs[chain]?.trim();
+    if (url) {
+      cleaned[chain] = url;
+    }
+  }
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+};
+
+const collectCleanedFeeTiers = (
+  userFeeTiers: SavedVenuePreferences["userFeeTiers"]
+): SavedVenuePreferences["userFeeTiers"] | undefined => {
+  const cleaned = Object.fromEntries(
+    Object.entries(userFeeTiers).filter(
+      ([, tier]) =>
+        tier !== undefined &&
+        (tier.makerBps !== undefined || tier.takerBps !== undefined)
+    )
+  );
+  return Object.keys(cleaned).length > 0 ? cleaned : undefined;
+};
+
+const buildQuoteRequest = (params: {
+  from: string;
+  to: string;
+  amount: string;
+  mode: QuoteMode;
+  rankBy: RankBy;
+  orderType: OrderType;
+  includeApprovalGas: boolean;
+  defiOnly: boolean;
+  prefs: SavedVenuePreferences;
+}): QuoteRequest => ({
+  from: params.from,
+  to: params.to,
+  amount: params.amount,
+  mode: params.mode,
+  rankBy: params.rankBy,
+  orderType: params.orderType,
+  includeApprovalGas: params.includeApprovalGas,
+  filters: {
+    defiOnly: params.defiOnly,
+    includeExchanges: params.defiOnly ? [] : params.prefs.exchanges,
+    includeChains: params.prefs.chains,
+    includeDexes: params.prefs.dexes,
+    includeBridges: params.prefs.bridges,
+  },
+  userFeeTiers: collectCleanedFeeTiers(params.prefs.userFeeTiers),
+  customRpcs: collectCleanedRpcs(params.prefs.customRpcs),
+});
+
+const getVenuesSummary = (prefs: SavedVenuePreferences): string => {
+  if (prefs.defiOnly) {
+    return `DeFi Only · ${prefs.chains.length} chains`;
+  }
+  if (prefs.exchanges.length === ALL_EXCHANGE_IDS.length) {
+    return `All Venues · ${prefs.chains.length} chains`;
+  }
+  return `${prefs.exchanges.length} CEX · ${prefs.chains.length} chains`;
+};
+
+const checkHasCustomSettings = (
+  orderType: OrderType,
+  includeApprovalGas: boolean,
+  prefs: SavedVenuePreferences
+): boolean => {
+  if (orderType !== "taker" || includeApprovalGas) {
+    return true;
+  }
+  const hasFeeTiers = Object.values(prefs.userFeeTiers).some(
+    (t) =>
+      t !== undefined && (t.makerBps !== undefined || t.takerBps !== undefined)
+  );
+  if (hasFeeTiers) {
+    return true;
+  }
+  return Object.values(prefs.customRpcs).some(
+    (url) => url !== undefined && url.trim().length > 0
+  );
+};
+
+const getCtaLabel = (
+  loading: boolean,
+  hasQuote: boolean,
+  isStale: boolean
+): string => {
+  if (loading) {
+    return "Finding optimal routes";
+  }
+  if (hasQuote && !isStale) {
+    return "Refresh Routes";
+  }
+  return "Find Routes";
+};
+
+interface QuickAmountChipsProps {
+  asset: string;
+  currentAmount: string;
+  onSelect: (val: string) => void;
+}
+
+const QuickAmountChips = ({
+  asset,
+  currentAmount,
+  onSelect,
+}: QuickAmountChipsProps) => {
+  const quickAmounts = getQuickAmountsForAsset(asset);
+  return (
+    <div className="flex shrink-0 items-center gap-1.5">
+      {quickAmounts.map((preset) => (
+        <button
+          className={cn(
+            "cursor-pointer rounded-full px-2.5 py-0.5 text-[11px] font-medium transition-all duration-150 active:scale-95",
+            currentAmount === preset.value
+              ? "bg-surface-elevated text-foreground"
+              : "bg-surface-chip text-muted-foreground hover:bg-surface-elevated hover:text-foreground"
+          )}
+          key={preset.label}
+          onClick={() => onSelect(preset.value)}
+          type="button"
+        >
+          {preset.label}
+        </button>
+      ))}
+    </div>
+  );
+};
+
+interface SwapLegCardProps {
+  inputId: string;
+  pickerId: string;
+  label: string;
+  pickerLabel: string;
+  activeModeTag: string;
+  inactiveModeCta: string;
+  isActiveLeg: boolean;
+  isStaleOutput: boolean;
+  isLoadingOutput: boolean;
+  quotedAmount?: string;
+  nodeId: string;
+  meta: RouteKitMeta;
+  pulseKey: number;
+  amount: string;
+  onActivateLeg: () => void;
+  onAmountChange: (val: string) => void;
+  onNodeChange: (val: string) => void;
+  trailingFooter?: React.ReactNode;
+}
+
+const SwapLegCard = ({
+  inputId,
+  pickerId,
+  label,
+  pickerLabel,
+  activeModeTag,
+  inactiveModeCta,
+  isActiveLeg,
+  isStaleOutput,
+  isLoadingOutput,
+  quotedAmount,
+  nodeId,
+  meta,
+  pulseKey,
+  amount,
+  onActivateLeg,
+  onAmountChange,
+  onNodeChange,
+  trailingFooter,
+}: SwapLegCardProps) => {
+  const asset = extractAssetFromNodeId(nodeId);
+  const hasCalculatedValue = Boolean(quotedAmount && !isStaleOutput);
+
+  const renderAmountControl = () => {
+    if (isLoadingOutput) {
+      return <Skeleton className="h-11 w-44 rounded-2xl" />;
+    }
+
+    if (isActiveLeg) {
+      return (
+        <input
+          aria-label={`${label} amount`}
+          autoComplete="off"
+          className="text-foreground placeholder:text-subtle-foreground w-full min-w-0 bg-transparent text-[34px] leading-none font-medium tracking-tight tabular-nums outline-none sm:text-[40px]"
+          id={inputId}
+          inputMode="decimal"
+          onChange={(e) => onAmountChange(sanitizeNumericInput(e.target.value))}
+          placeholder="0"
+          type="text"
+          value={amount}
+        />
+      );
+    }
+
+    return (
+      <button
+        aria-label={`Edit ${label} amount`}
+        className={cn(
+          "flex min-h-[40px] w-full min-w-0 cursor-text items-center overflow-hidden bg-transparent text-left text-[34px] leading-none font-medium tracking-tight tabular-nums transition-colors duration-150 outline-none sm:text-[40px]",
+          hasCalculatedValue ? "text-foreground" : "text-subtle-foreground"
+        )}
+        id={inputId}
+        onClick={onActivateLeg}
+        type="button"
+      >
+        {hasCalculatedValue && quotedAmount ? (
+          <AnimatedAmount asset={asset} value={quotedAmount} />
+        ) : (
+          <span>0</span>
+        )}
+      </button>
+    );
+  };
+
+  return (
+    <div
+      className={cn(
+        "bg-card border-border rk-well-shadow focus-within:border-foreground/18 flex flex-col gap-3 rounded-[26px] border px-6 py-5 transition-all duration-200",
+        pulseKey > 0 && "rk-swap-pulse"
+      )}
+    >
+      <div className="flex items-center justify-between">
+        <label
+          className="text-muted-foreground text-[14px] font-medium"
+          htmlFor={inputId}
+        >
+          {label}
+        </label>
+        {isActiveLeg ? (
+          <span className="text-subtle-foreground text-[11px] font-medium">
+            {activeModeTag}
+          </span>
+        ) : (
+          <button
+            className="text-subtle-foreground hover:text-foreground cursor-pointer text-[11px] font-medium transition-colors"
+            onClick={onActivateLeg}
+            type="button"
+          >
+            {inactiveModeCta}
+          </button>
+        )}
+      </div>
+
+      <div className="flex items-center justify-between gap-3">
+        {renderAmountControl()}
+
+        <NodePicker
+          id={pickerId}
+          label={pickerLabel}
+          meta={meta}
+          onChange={onNodeChange}
+          value={nodeId}
+        />
+      </div>
+
+      <div className="flex items-center justify-between gap-2 pt-0.5">
+        <span className="text-muted-foreground truncate text-[13px]">
+          {formatVenueSubtitle(nodeId)}
+        </span>
+
+        {isActiveLeg ? (
+          <QuickAmountChips
+            asset={asset}
+            currentAmount={amount}
+            onSelect={onAmountChange}
+          />
+        ) : (
+          trailingFooter
+        )}
+      </div>
+    </div>
+  );
+};
+
+interface RoutesSectionProps {
+  quoteResponse: QuoteResponse;
+  activeRoute: RouteResult | null;
+  sourceAsset: string;
+  targetAsset: string;
+  onSelectRoute: (routeId: string) => void;
+}
+
+const RoutesSection = ({
+  quoteResponse,
+  activeRoute,
+  sourceAsset,
+  targetAsset,
+  onSelectRoute,
+}: RoutesSectionProps) => (
+  <section className="mt-6 flex w-full flex-col gap-3.5">
+    <div className="flex items-center justify-between px-1">
+      <span className="text-muted-foreground text-xs font-medium">
+        {quoteResponse.routes.length}{" "}
+        {quoteResponse.routes.length === 1 ? "Route" : "Routes"} ·{" "}
+        <span className="capitalize">{quoteResponse.request.rankBy}</span>
+      </span>
+      <span className="text-subtle-foreground font-mono text-[11px]">
+        {quoteResponse.request.orderType} · {quoteResponse.request.mode}
+      </span>
+    </div>
+
+    {quoteResponse.routes.length === 0 ? (
+      <Empty>
+        <EmptyHeader>
+          <EmptyMedia variant="icon">
+            <CompassIcon />
+          </EmptyMedia>
+          <EmptyTitle>No viable routes found</EmptyTitle>
+          <EmptyDescription>
+            Try enabling additional exchanges, transit chains, or bridges in
+            Venues.
+          </EmptyDescription>
+        </EmptyHeader>
+      </Empty>
+    ) : (
+      <div className="flex flex-col gap-3">
+        {quoteResponse.routes.map((route, idx) => (
+          <RouteCard
+            animationDelayMs={idx * 55}
+            bestRoute={quoteResponse.routes[0] ?? null}
+            defaultExpanded={idx === 0}
+            key={route.id}
+            mode={quoteResponse.request.mode}
+            onSelect={() => onSelectRoute(route.id)}
+            route={route}
+            selected={activeRoute?.id === route.id}
+            sourceAsset={sourceAsset}
+            targetAsset={targetAsset}
+          />
+        ))}
+      </div>
+    )}
+
+    <TelemetryStrip telemetry={quoteResponse.telemetry} />
+  </section>
+);
+
+const isResponseStale = (
+  quoteResponse: QuoteResponse | null,
+  fromNode: string,
+  toNode: string,
+  amount: string,
+  mode: QuoteMode
+): boolean => {
+  if (!quoteResponse) {
+    return false;
+  }
+  const req = quoteResponse.request;
+  return (
+    req.from !== fromNode ||
+    req.to !== toNode ||
+    req.amount !== amount ||
+    req.mode !== mode
+  );
+};
+
+interface StrategyTabBarProps {
+  rankBy: RankBy;
+  onChange: (nextRank: RankBy) => void;
+}
+
+const StrategyTabBar = ({ rankBy, onChange }: StrategyTabBarProps) => {
+  const activeTabIndex = RANK_TABS.findIndex((t) => t.id === rankBy);
+
+  return (
+    <div
+      aria-label="Route ranking strategy"
+      className="relative mb-6 inline-grid grid-cols-3 items-center rounded-full p-1"
+      role="tablist"
+    >
+      <span
+        aria-hidden="true"
+        className="bg-surface-elevated pointer-events-none absolute top-1 bottom-1 left-1 w-[calc((100%-8px)/3)] rounded-full transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)]"
+        style={{
+          transform: `translateX(${Math.max(0, activeTabIndex) * 100}%)`,
+        }}
+      />
+      {RANK_TABS.map((tab) => {
+        const active = rankBy === tab.id;
+        return (
+          <button
+            aria-selected={active}
+            className={cn(
+              "focus-visible:ring-ring/50 relative z-10 min-w-[94px] cursor-pointer rounded-full px-4 py-2 text-[14px] font-medium transition-colors duration-200 outline-none focus-visible:ring-2",
+              active
+                ? "text-foreground"
+                : "text-muted-foreground hover:text-foreground/85"
+            )}
+            key={tab.id}
+            onClick={() => onChange(tab.id)}
+            role="tab"
+            type="button"
+          >
+            {tab.label}
+          </button>
+        );
+      })}
+    </div>
+  );
+};
+
+interface RateSummaryBarProps {
+  route: RouteResult;
+  sourceAsset: string;
+  targetAsset: string;
+  expanded: boolean;
+  onToggle: () => void;
+}
+
+const RateSummaryBar = ({
+  route,
+  sourceAsset,
+  targetAsset,
+  expanded,
+  onToggle,
+}: RateSummaryBarProps) => (
+  <NumberFlowGroup>
+    <button
+      className="text-muted-foreground hover:text-foreground mt-4 flex cursor-pointer flex-wrap items-center justify-center gap-x-2 gap-y-1 rounded-full px-3 py-1.5 text-xs transition-colors duration-150 outline-none"
+      onClick={onToggle}
+      type="button"
+    >
+      <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+        <span>1 {sourceAsset} =</span>
+        <AnimatedRate value={route.effectivePrice} />
+        <span>{targetAsset}</span>
+      </span>
+      <span className="text-subtle-foreground">|</span>
+      <span className="inline-flex items-center gap-1 font-mono tabular-nums">
+        <AnimatedPercent value={route.totalFeePercent} />
+        <span>fee</span>
+      </span>
+      <span className="text-subtle-foreground">·</span>
+      <span className="font-mono tabular-nums">
+        {formatDuration(route.totalEstimatedSeconds)}
+      </span>
+      <ChevronDownIcon
+        className={cn(
+          "size-3.5 transition-transform duration-200",
+          expanded && "rotate-180"
+        )}
+      />
+    </button>
+  </NumberFlowGroup>
+);
+
+interface ResultsPanelProps {
+  loading: boolean;
+  error: string | null;
+  quoteResponse: QuoteResponse | null;
+  activeRoute: RouteResult | null;
+  routesExpanded: boolean;
+  sourceAsset: string;
+  targetAsset: string;
+  onToggleExpanded: () => void;
+  onSelectRoute: (routeId: string) => void;
+}
+
+const ResultsPanel = ({
+  loading,
+  error,
+  quoteResponse,
+  activeRoute,
+  routesExpanded,
+  sourceAsset,
+  targetAsset,
+  onToggleExpanded,
+  onSelectRoute,
+}: ResultsPanelProps) => (
+  <>
+    {activeRoute && !loading ? (
+      <RateSummaryBar
+        expanded={routesExpanded}
+        onToggle={onToggleExpanded}
+        route={activeRoute}
+        sourceAsset={sourceAsset}
+        targetAsset={targetAsset}
+      />
+    ) : null}
+
+    {error ? (
+      <div className="rk-fade-up mt-5 w-full">
+        <Alert variant="destructive">
+          <AlertCircleIcon />
+          <AlertTitle>Unable to compute route</AlertTitle>
+          <AlertDescription>{error}</AlertDescription>
+        </Alert>
+      </div>
+    ) : null}
+
+    {loading ? (
+      <div className="mt-6 flex w-full flex-col gap-3">
+        <div className="bg-card border-border flex flex-col gap-3.5 rounded-[24px] border p-5">
+          <div className="flex items-center justify-between">
+            <Skeleton className="h-5 w-36 rounded-full" />
+            <Skeleton className="h-6 w-28 rounded-full" />
+          </div>
+          <Skeleton className="h-9 w-full rounded-2xl" />
+          <div className="grid grid-cols-3 gap-2">
+            <Skeleton className="h-12 w-full rounded-2xl" />
+            <Skeleton className="h-12 w-full rounded-2xl" />
+            <Skeleton className="h-12 w-full rounded-2xl" />
+          </div>
+        </div>
+      </div>
+    ) : null}
+
+    {!loading && quoteResponse && routesExpanded ? (
+      <RoutesSection
+        activeRoute={activeRoute}
+        onSelectRoute={onSelectRoute}
+        quoteResponse={quoteResponse}
+        sourceAsset={sourceAsset}
+        targetAsset={targetAsset}
+      />
+    ) : null}
+  </>
+);
 
 const RouteExplorerPage = () => {
   const [meta, setMeta] = useState<RouteKitMeta>(() => getRouteKitMeta());
   const [apiStatus, setApiStatus] = useState<
     "ok" | "degraded" | "offline" | "loading"
   >("loading");
+  const [healthAdapters, setHealthAdapters] = useState<AdapterHealthStatus[]>(
+    []
+  );
+  const [refreshingHealth, setRefreshingHealth] = useState(false);
 
   const [fromNode, setFromNode] = useState("bank:IRT");
   const [toNode, setToNode] = useState("wallet:base:ETH");
@@ -84,11 +622,17 @@ const RouteExplorerPage = () => {
   const [rankBy, setRankBy] = useState<RankBy>("cheapest");
   const [orderType, setOrderType] = useState<OrderType>("taker");
   const [includeApprovalGas, setIncludeApprovalGas] = useState(false);
-  const [advancedOpen, setAdvancedOpen] = useState(false);
 
   const [prefs, setPrefs] = useState<SavedVenuePreferences>(() =>
     loadVenuePreferences()
   );
+
+  const [venuesOpen, setVenuesOpen] = useState(false);
+  const [settingsOpen, setSettingsOpen] = useState(false);
+  const [routesExpanded, setRoutesExpanded] = useState(true);
+  const [selectedRouteId, setSelectedRouteId] = useState<string | null>(null);
+  const [swapRotation, setSwapRotation] = useState(0);
+  const [swapPulseKey, setSwapPulseKey] = useState(0);
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -113,73 +657,73 @@ const RouteExplorerPage = () => {
         }
         setMeta(remoteMeta);
         setApiStatus(health.status);
+        setHealthAdapters(health.adapters);
       } catch {
         if (active) {
           setApiStatus("offline");
         }
       }
     };
-    void init();
+    init().catch(() => {
+      // Handled inside init
+    });
     return () => {
       active = false;
     };
   }, []);
 
+  const refreshHealth = async () => {
+    setRefreshingHealth(true);
+    try {
+      const health = await fetchHealth();
+      setHealthAdapters(health.adapters);
+      setApiStatus(health.status);
+    } catch {
+      setApiStatus("offline");
+    }
+    setRefreshingHealth(false);
+  };
+
+  const handleRefreshHealth = () => {
+    refreshHealth().catch(() => {
+      // Handled inside refreshHealth
+    });
+  };
+
   const executeQuote = async (override?: {
-    from: string;
-    to: string;
-    amount: string;
-    mode: QuoteMode;
+    from?: string;
+    to?: string;
+    amount?: string;
+    mode?: QuoteMode;
+    rankBy?: RankBy;
     defiOnly?: boolean;
   }) => {
-    const qFrom = override?.from ?? fromNode;
-    const qTo = override?.to ?? toNode;
-    const qAmount = override?.amount ?? amount;
-    const qMode = override?.mode ?? mode;
-    const qDefiOnly = override?.defiOnly ?? prefs.defiOnly;
+    const qAmount = (override?.amount ?? amount).trim();
+    if (!qAmount || Number(qAmount) <= 0) {
+      setError("Enter an amount greater than 0 to compute routes.");
+      return;
+    }
 
     setLoading(true);
     setError(null);
 
     try {
-      const cleanedRpcs: Partial<Record<EvmChainId, string>> = {};
-      for (const chain of EVM_CHAIN_IDS) {
-        const url = prefs.customRpcs[chain]?.trim();
-        if (url) {
-          cleanedRpcs[chain] = url;
-        }
-      }
-
-      const cleanedFeeTiers = Object.fromEntries(
-        Object.entries(prefs.userFeeTiers).filter(
-          ([, tier]) =>
-            tier !== undefined &&
-            (tier.makerBps !== undefined || tier.takerBps !== undefined)
-        )
-      );
-
-      const response = await fetchQuote({
-        from: qFrom,
-        to: qTo,
+      const request = buildQuoteRequest({
+        from: override?.from ?? fromNode,
+        to: override?.to ?? toNode,
         amount: qAmount,
-        mode: qMode,
-        rankBy,
+        mode: override?.mode ?? mode,
+        rankBy: override?.rankBy ?? rankBy,
         orderType,
         includeApprovalGas,
-        filters: {
-          defiOnly: qDefiOnly,
-          includeExchanges: qDefiOnly ? [] : prefs.exchanges,
-          includeChains: prefs.chains,
-          includeDexes: prefs.dexes,
-          includeBridges: prefs.bridges,
-        },
-        userFeeTiers:
-          Object.keys(cleanedFeeTiers).length > 0 ? cleanedFeeTiers : undefined,
-        customRpcs:
-          Object.keys(cleanedRpcs).length > 0 ? cleanedRpcs : undefined,
+        defiOnly: override?.defiOnly ?? prefs.defiOnly,
+        prefs,
       });
 
+      const response = await fetchQuote(request);
       setQuoteResponse(response);
+      setSelectedRouteId(response.routes[0]?.id ?? null);
+      setRoutesExpanded(true);
       setApiStatus(
         response.telemetry.degradedAdapters.length > 0 ? "degraded" : "ok"
       );
@@ -192,9 +736,24 @@ const RouteExplorerPage = () => {
     }
   };
 
+  const triggerQuote = (override?: Parameters<typeof executeQuote>[0]) => {
+    executeQuote(override).catch(() => {
+      // Handled inside executeQuote
+    });
+  };
+
   const handleSwapDirection = () => {
     setFromNode(toNode);
     setToNode(fromNode);
+    setSwapRotation((r) => r + 180);
+    setSwapPulseKey((k) => k + 1);
+  };
+
+  const handleRankChange = (nextRank: RankBy) => {
+    setRankBy(nextRank);
+    if (quoteResponse && !loading) {
+      triggerQuote({ rankBy: nextRank });
+    }
   };
 
   const handlePresetClick = (preset: DemoPreset) => {
@@ -209,7 +768,7 @@ const RouteExplorerPage = () => {
         defiOnly: nextDefi,
       });
     }
-    void executeQuote({
+    triggerQuote({
       from: preset.from,
       to: preset.to,
       amount: preset.amount,
@@ -218,452 +777,201 @@ const RouteExplorerPage = () => {
     });
   };
 
-  const handleFeeTierChange = (
-    exchange: ExchangeId,
-    field: "makerBps" | "takerBps",
-    raw: string
-  ) => {
-    const trimmed = raw.trim();
-    const num = trimmed === "" ? undefined : Number(trimmed);
-    const current = prefs.userFeeTiers[exchange] ?? {};
-    setPrefs({
-      ...prefs,
-      userFeeTiers: {
-        ...prefs.userFeeTiers,
-        [exchange]: {
-          ...current,
-          [field]:
-            num !== undefined && Number.isFinite(num) && num >= 0
-              ? num
-              : undefined,
-        },
-      },
-    });
-  };
+  const isQuoteStale = isResponseStale(
+    quoteResponse,
+    fromNode,
+    toNode,
+    amount,
+    mode
+  );
 
-  const sourceAsset = extractAssetFromNodeId(
+  const activeRoute =
+    quoteResponse?.routes.find((r) => r.id === selectedRouteId) ??
+    quoteResponse?.routes[0] ??
+    null;
+
+  const quoteSourceAsset = extractAssetFromNodeId(
     quoteResponse?.request.from ?? fromNode
   );
-  const targetAsset = extractAssetFromNodeId(
+  const quoteTargetAsset = extractAssetFromNodeId(
     quoteResponse?.request.to ?? toNode
   );
 
+  const ctaLabel = getCtaLabel(loading, Boolean(quoteResponse), isQuoteStale);
+
+  const receiveMetaPill =
+    activeRoute && !isQuoteStale ? (
+      <span className="text-subtle-foreground shrink-0 font-mono text-xs tabular-nums">
+        {activeRoute.steps.length}{" "}
+        {activeRoute.steps.length === 1 ? "hop" : "hops"} ·{" "}
+        {formatDuration(activeRoute.totalEstimatedSeconds)}
+      </span>
+    ) : null;
+
   return (
     <div className="bg-background flex min-h-svh flex-col">
-      <Header apiStatus={apiStatus} />
+      <Header
+        apiStatus={apiStatus}
+        degradedAdapters={quoteResponse?.telemetry.degradedAdapters ?? []}
+        hasCustomSettings={checkHasCustomSettings(
+          orderType,
+          includeApprovalGas,
+          prefs
+        )}
+        healthAdapters={healthAdapters}
+        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenVenues={() => setVenuesOpen(true)}
+        onRefreshHealth={handleRefreshHealth}
+        refreshingHealth={refreshingHealth}
+        venuesSummary={getVenuesSummary(prefs)}
+      />
 
-      <main className="mx-auto flex w-full max-w-7xl flex-1 flex-col gap-6 px-4 py-6 sm:px-6">
-        {/* Hero & Demo Presets */}
-        <section className="flex flex-col gap-3">
-          <div className="flex flex-col gap-1">
-            <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">
-              Multi-Venue CeFi + DeFi Route Optimizer
-            </h1>
-            <p className="text-muted-foreground max-w-3xl text-sm">
-              Compare exact all-in costs across fiat rails, live L2 CEX
-              orderbooks, per-network withdrawal fees, direct Multicall3 EVM DEX
-              pools, L2 L1-data gas, and cross-chain bridges.
-            </p>
+      <main className="mx-auto flex w-full max-w-[540px] flex-1 flex-col items-center px-4 pt-6 pb-16 sm:pt-12">
+        <StrategyTabBar onChange={handleRankChange} rankBy={rankBy} />
+
+        {/* Core Swap Sculpture */}
+        <form
+          className="flex w-full flex-col"
+          onSubmit={(e) => {
+            e.preventDefault();
+            triggerQuote();
+          }}
+        >
+          <SwapLegCard
+            activeModeTag="Exact spend"
+            amount={amount}
+            inactiveModeCta="Switch to exact spend"
+            inputId="from-amount-input"
+            isActiveLeg={mode === "exact-in"}
+            isLoadingOutput={loading && mode === "exact-out"}
+            isStaleOutput={isQuoteStale}
+            key={`from-${swapPulseKey}`}
+            label="Pay"
+            meta={meta}
+            nodeId={fromNode}
+            onActivateLeg={() => {
+              setMode("exact-in");
+              if (activeRoute && !isQuoteStale) {
+                setAmount(activeRoute.amountIn);
+              }
+            }}
+            onAmountChange={setAmount}
+            onNodeChange={setFromNode}
+            pickerId="from-node"
+            pickerLabel="source"
+            pulseKey={swapPulseKey}
+            quotedAmount={activeRoute?.amountIn}
+          />
+
+          {/* Floating Circular Swap Direction Button */}
+          <div className="relative z-10 -my-3.5 flex justify-center">
+            <button
+              aria-label="Swap source and destination"
+              className="bg-surface-well border-background text-muted-foreground hover:bg-surface-elevated hover:text-foreground focus-visible:ring-ring/50 flex size-11 cursor-pointer items-center justify-center rounded-full border-[5px] shadow-md transition-all duration-200 outline-none focus-visible:ring-2 active:scale-90"
+              onClick={handleSwapDirection}
+              type="button"
+            >
+              <ArrowDownIcon
+                className="size-4 transition-transform duration-300 ease-[cubic-bezier(0.34,1.56,0.64,1)]"
+                style={{ transform: `rotate(${swapRotation}deg)` }}
+              />
+            </button>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2">
-            <span className="text-muted-foreground flex items-center gap-1 text-xs font-medium">
-              <ZapIcon className="size-3.5" />
-              Demo Presets:
-            </span>
+          <SwapLegCard
+            activeModeTag="Exact receive"
+            amount={amount}
+            inactiveModeCta="Set exact receive"
+            inputId="to-amount-input"
+            isActiveLeg={mode === "exact-out"}
+            isLoadingOutput={loading && mode === "exact-in"}
+            isStaleOutput={isQuoteStale}
+            key={`to-${swapPulseKey}`}
+            label="Receive"
+            meta={meta}
+            nodeId={toNode}
+            onActivateLeg={() => {
+              setMode("exact-out");
+              if (activeRoute && !isQuoteStale) {
+                setAmount(activeRoute.amountOut);
+              } else {
+                setAmount("");
+              }
+            }}
+            onAmountChange={setAmount}
+            onNodeChange={setToNode}
+            pickerId="to-node"
+            pickerLabel="destination"
+            pulseKey={swapPulseKey}
+            quotedAmount={activeRoute?.amountOut}
+            trailingFooter={receiveMetaPill}
+          />
+
+          {/* Primary Luminous Pill CTA */}
+          <button
+            className="bg-primary text-primary-foreground rk-cta-shadow focus-visible:ring-ring/60 focus-visible:ring-offset-background mt-3.5 flex h-14 w-full cursor-pointer items-center justify-center gap-2.5 rounded-full text-[16px] font-semibold tracking-tight transition-all duration-150 outline-none hover:brightness-95 focus-visible:ring-2 focus-visible:ring-offset-2 active:scale-[0.985] disabled:pointer-events-none disabled:opacity-55"
+            disabled={loading}
+            type="submit"
+          >
+            {loading ? <Spinner className="size-4" /> : null}
+            <span>{ctaLabel}</span>
+          </button>
+        </form>
+
+        <ResultsPanel
+          activeRoute={activeRoute}
+          error={error}
+          loading={loading}
+          onSelectRoute={setSelectedRouteId}
+          onToggleExpanded={() => setRoutesExpanded((v) => !v)}
+          quoteResponse={quoteResponse}
+          routesExpanded={routesExpanded}
+          sourceAsset={quoteSourceAsset}
+          targetAsset={quoteTargetAsset}
+        />
+
+        {/* Subtle 1-click Demo Presets */}
+        <section className="mt-8 flex w-full flex-col items-center gap-2.5">
+          <span className="text-subtle-foreground flex items-center gap-1.5 text-[11px] font-medium tracking-wide uppercase">
+            <ZapIcon className="size-3" />
+            Quick Examples
+          </span>
+          <div className="flex flex-wrap justify-center gap-1.5">
             {meta.presets.map((preset) => (
-              <Button
+              <button
+                className="bg-surface-well border-border text-muted-foreground hover:border-foreground/15 hover:bg-surface-elevated/60 hover:text-foreground focus-visible:ring-ring/50 cursor-pointer rounded-full border px-3 py-1.5 text-xs font-medium transition-all duration-150 outline-none focus-visible:ring-2 active:scale-95 disabled:opacity-45"
                 disabled={loading}
                 key={preset.id}
                 onClick={() => handlePresetClick(preset)}
-                size="xs"
                 type="button"
-                variant="outline"
               >
                 {preset.label}
-              </Button>
+              </button>
             ))}
           </div>
         </section>
-
-        {/* Main 2-column workspace */}
-        <div className="grid grid-cols-1 items-start gap-6 lg:grid-cols-[400px_1fr]">
-          {/* Left column: Quote Builder + Preferences */}
-          <div className="flex flex-col gap-4">
-            <Card>
-              <CardHeader>
-                <CardTitle>Route Quote</CardTitle>
-                <CardDescription>
-                  Select any Bank, CEX, or On-Chain Wallet source and
-                  destination.
-                </CardDescription>
-              </CardHeader>
-              <CardContent>
-                <form
-                  className="flex flex-col gap-4"
-                  onSubmit={(e) => {
-                    e.preventDefault();
-                    void executeQuote();
-                  }}
-                >
-                  <FieldGroup>
-                    <NodePicker
-                      id="from-node"
-                      label="From"
-                      meta={meta}
-                      onChange={setFromNode}
-                      value={fromNode}
-                    />
-
-                    <div className="flex justify-center">
-                      <Button
-                        aria-label="Swap source and destination"
-                        onClick={handleSwapDirection}
-                        size="sm"
-                        type="button"
-                        variant="ghost"
-                      >
-                        <ArrowUpDownIcon data-icon="inline-start" />
-                        Swap Direction
-                      </Button>
-                    </div>
-
-                    <NodePicker
-                      id="to-node"
-                      label="To"
-                      meta={meta}
-                      onChange={setToNode}
-                      value={toNode}
-                    />
-
-                    <Field>
-                      <FieldLabel>Query Mode</FieldLabel>
-                      <ToggleGroup
-                        className="w-full"
-                        onValueChange={(vals) => {
-                          const first = vals[0] as QuoteMode | undefined;
-                          if (first) {
-                            setMode(first);
-                          }
-                        }}
-                        spacing={0}
-                        value={[mode]}
-                        variant="outline"
-                      >
-                        <ToggleGroupItem className="flex-1" value="exact-in">
-                          Exact-In (Spend)
-                        </ToggleGroupItem>
-                        <ToggleGroupItem className="flex-1" value="exact-out">
-                          Exact-Out (Receive)
-                        </ToggleGroupItem>
-                      </ToggleGroup>
-                    </Field>
-
-                    <Field>
-                      <FieldLabel htmlFor="quote-amount">
-                        {mode === "exact-in"
-                          ? `Amount to Spend (${extractAssetFromNodeId(fromNode)})`
-                          : `Exact Amount to Receive (${extractAssetFromNodeId(toNode)})`}
-                      </FieldLabel>
-                      <Input
-                        id="quote-amount"
-                        inputMode="decimal"
-                        onChange={(e) => setAmount(e.target.value)}
-                        placeholder="50000000"
-                        required
-                        value={amount}
-                      />
-                    </Field>
-                  </FieldGroup>
-
-                  <Button className="w-full" disabled={loading} type="submit">
-                    {loading ? (
-                      <Spinner data-icon="inline-start" />
-                    ) : (
-                      <SearchIcon data-icon="inline-start" />
-                    )}
-                    {loading ? "Finding Optimal Routes..." : "Find Best Routes"}
-                  </Button>
-                </form>
-              </CardContent>
-            </Card>
-
-            <VenuePreferences meta={meta} onChange={setPrefs} prefs={prefs} />
-
-            {/* Collapsible Advanced Settings */}
-            <Card>
-              <Collapsible onOpenChange={setAdvancedOpen} open={advancedOpen}>
-                <CardHeader>
-                  <CollapsibleTrigger
-                    render={
-                      <Button
-                        className="w-full justify-between px-0"
-                        type="button"
-                        variant="ghost"
-                      />
-                    }
-                  >
-                    <span className="flex items-center gap-2 font-medium">
-                      <SlidersHorizontalIcon className="size-4" />
-                      Advanced Settings
-                    </span>
-                    {advancedOpen ? (
-                      <ChevronUpIcon data-icon="inline-end" />
-                    ) : (
-                      <ChevronDownIcon data-icon="inline-end" />
-                    )}
-                  </CollapsibleTrigger>
-                </CardHeader>
-
-                <CollapsibleContent>
-                  <CardContent className="flex flex-col gap-4 pt-2">
-                    <Field>
-                      <FieldLabel>Rank Routes By</FieldLabel>
-                      <ToggleGroup
-                        className="w-full"
-                        onValueChange={(vals) => {
-                          const first = vals[0] as RankBy | undefined;
-                          if (first) {
-                            setRankBy(first);
-                          }
-                        }}
-                        spacing={0}
-                        value={[rankBy]}
-                        variant="outline"
-                      >
-                        <ToggleGroupItem className="flex-1" value="cheapest">
-                          Cheapest
-                        </ToggleGroupItem>
-                        <ToggleGroupItem className="flex-1" value="fastest">
-                          Fastest
-                        </ToggleGroupItem>
-                        <ToggleGroupItem className="flex-1" value="balanced">
-                          Balanced
-                        </ToggleGroupItem>
-                      </ToggleGroup>
-                    </Field>
-
-                    <Field>
-                      <FieldLabel>CEX Order Execution</FieldLabel>
-                      <ToggleGroup
-                        className="w-full"
-                        onValueChange={(vals) => {
-                          const first = vals[0] as OrderType | undefined;
-                          if (first) {
-                            setOrderType(first);
-                          }
-                        }}
-                        spacing={0}
-                        value={[orderType]}
-                        variant="outline"
-                      >
-                        <ToggleGroupItem className="flex-1" value="taker">
-                          Taker (L2 Walk)
-                        </ToggleGroupItem>
-                        <ToggleGroupItem className="flex-1" value="maker">
-                          Maker (Limit)
-                        </ToggleGroupItem>
-                      </ToggleGroup>
-                    </Field>
-
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="flex flex-col">
-                        <span className="text-xs font-medium">
-                          Include ERC-20 Approval Gas
-                        </span>
-                        <span className="text-muted-foreground text-xs">
-                          Add first-time token approval gas (~48k gas)
-                        </span>
-                      </div>
-                      <Switch
-                        checked={includeApprovalGas}
-                        onCheckedChange={setIncludeApprovalGas}
-                      />
-                    </div>
-
-                    <Separator />
-
-                    <div className="flex flex-col gap-2">
-                      <span className="text-muted-foreground text-xs font-medium">
-                        Custom Exchange Fee Tiers (bps)
-                      </span>
-                      <div className="flex flex-col gap-2">
-                        {meta.exchanges.map((ex) => (
-                          <div
-                            className="grid grid-cols-[1fr_76px_76px] items-center gap-2 text-xs"
-                            key={ex.id}
-                          >
-                            <span>{ex.name}</span>
-                            <Input
-                              inputMode="numeric"
-                              onChange={(e) =>
-                                handleFeeTierChange(
-                                  ex.id,
-                                  "takerBps",
-                                  e.target.value
-                                )
-                              }
-                              placeholder={`T ${ex.defaultTakerBps}`}
-                              value={prefs.userFeeTiers[ex.id]?.takerBps ?? ""}
-                            />
-                            <Input
-                              inputMode="numeric"
-                              onChange={(e) =>
-                                handleFeeTierChange(
-                                  ex.id,
-                                  "makerBps",
-                                  e.target.value
-                                )
-                              }
-                              placeholder={`M ${ex.defaultMakerBps}`}
-                              value={prefs.userFeeTiers[ex.id]?.makerBps ?? ""}
-                            />
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-
-                    <Separator />
-
-                    <div className="flex flex-col gap-2">
-                      <span className="text-muted-foreground text-xs font-medium">
-                        Custom EVM RPC URLs (optional)
-                      </span>
-                      <div className="flex flex-col gap-2">
-                        {EVM_CHAIN_IDS.map((chain) => (
-                          <Input
-                            key={chain}
-                            onChange={(e) =>
-                              setPrefs({
-                                ...prefs,
-                                customRpcs: {
-                                  ...prefs.customRpcs,
-                                  [chain]: e.target.value,
-                                },
-                              })
-                            }
-                            placeholder={`${chain} RPC (https://...)`}
-                            value={prefs.customRpcs[chain] ?? ""}
-                          />
-                        ))}
-                      </div>
-                    </div>
-                  </CardContent>
-                </CollapsibleContent>
-              </Collapsible>
-            </Card>
-          </div>
-
-          {/* Right column: Results Panel */}
-          <div className="flex flex-col gap-4">
-            {error ? (
-              <Alert variant="destructive">
-                <AlertCircleIcon />
-                <AlertTitle>Quote Error</AlertTitle>
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            ) : null}
-
-            {loading ? (
-              <div className="flex flex-col gap-4">
-                <Card>
-                  <CardHeader>
-                    <Skeleton className="h-5 w-48" />
-                    <Skeleton className="h-4 w-72" />
-                  </CardHeader>
-                  <CardContent className="flex flex-col gap-3">
-                    <Skeleton className="h-10 w-full" />
-                    <div className="grid grid-cols-3 gap-2">
-                      <Skeleton className="h-12 w-full" />
-                      <Skeleton className="h-12 w-full" />
-                      <Skeleton className="h-12 w-full" />
-                    </div>
-                  </CardContent>
-                </Card>
-                <Card>
-                  <CardHeader>
-                    <Skeleton className="h-5 w-40" />
-                  </CardHeader>
-                  <CardContent>
-                    <Skeleton className="h-16 w-full" />
-                  </CardContent>
-                </Card>
-              </div>
-            ) : null}
-
-            {!loading && quoteResponse ? (
-              <>
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <h2 className="text-sm font-semibold">
-                      Ranked Routes ({quoteResponse.routes.length})
-                    </h2>
-                    <Badge variant="outline">
-                      {quoteResponse.request.mode}
-                    </Badge>
-                    <Badge variant="outline">
-                      {quoteResponse.request.rankBy}
-                    </Badge>
-                    <Badge variant="outline">
-                      {quoteResponse.request.orderType}
-                    </Badge>
-                  </div>
-                  <span className="text-muted-foreground font-mono text-xs">
-                    {quoteResponse.request.from} -&gt;{" "}
-                    {quoteResponse.request.to}
-                  </span>
-                </div>
-
-                {quoteResponse.routes.length === 0 ? (
-                  <Empty className="border">
-                    <EmptyHeader>
-                      <EmptyMedia variant="icon">
-                        <CompassIcon />
-                      </EmptyMedia>
-                      <EmptyTitle>No viable routes found</EmptyTitle>
-                      <EmptyDescription>
-                        Try enabling additional exchanges, transit chains, or
-                        bridges in &ldquo;My Accounts &amp; Venues&rdquo;.
-                      </EmptyDescription>
-                    </EmptyHeader>
-                  </Empty>
-                ) : (
-                  <div className="flex flex-col gap-4">
-                    {quoteResponse.routes.map((route, idx) => (
-                      <RouteCard
-                        defaultExpanded={idx === 0}
-                        key={route.id}
-                        mode={quoteResponse.request.mode}
-                        route={route}
-                        sourceAsset={sourceAsset}
-                        targetAsset={targetAsset}
-                      />
-                    ))}
-                  </div>
-                )}
-
-                <TelemetryStrip telemetry={quoteResponse.telemetry} />
-              </>
-            ) : null}
-
-            {!loading && !quoteResponse && !error ? (
-              <Empty className="border py-16">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <CompassIcon />
-                  </EmptyMedia>
-                  <EmptyTitle>Ready to optimize your transfer route</EmptyTitle>
-                  <EmptyDescription>
-                    Pick a 1-click Demo Preset above or configure your source,
-                    destination, and active exchange accounts to run Batched
-                    LazySP across live CEX orderbooks and Multicall3 EVM pools.
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
-            ) : null}
-          </div>
-        </div>
       </main>
+
+      {/* Modals */}
+      <VenuePreferencesDialog
+        meta={meta}
+        onChange={setPrefs}
+        onOpenChange={setVenuesOpen}
+        open={venuesOpen}
+        prefs={prefs}
+      />
+
+      <SettingsDialog
+        includeApprovalGas={includeApprovalGas}
+        meta={meta}
+        onIncludeApprovalGasChange={setIncludeApprovalGas}
+        onOpenChange={setSettingsOpen}
+        onOrderTypeChange={setOrderType}
+        onPrefsChange={setPrefs}
+        open={settingsOpen}
+        orderType={orderType}
+        prefs={prefs}
+      />
     </div>
   );
 };
