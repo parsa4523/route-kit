@@ -14,6 +14,7 @@ import type {
 } from "../../types";
 import {
   CircuitBreaker,
+  fetchJsonWithTimeout,
   fetchTextWithTimeout,
   getCachedOrFetch,
 } from "../circuit-breaker";
@@ -23,6 +24,27 @@ import type { CexAdapter } from "./types";
 
 const NEXT_DATA_REGEX =
   /<script\s+id="__NEXT_DATA__"[^>]*>(?<json>[\s\S]*?)<\/script>/iu;
+
+/** Pingi's own web app calls this host from the browser, so it sends `Access-Control-Allow-Origin: *`. */
+const PINGI_API_BASE = "https://api5.pingi.co";
+const PINGI_PRICES_URL = `${PINGI_API_BASE}/trading/market/prices/`;
+const PINGI_CURRENCY_INFO_URL = `${PINGI_API_BASE}/crypto/currency/info/`;
+const PINGI_SSR_COINS_URL = "https://pingi.co/coins";
+const PINGI_SSR_FEES_URL = "https://pingi.co/fee";
+
+const pingiPriceEntrySchema = z.object({
+  market: z.string(),
+  currentPrice: z.union([z.string(), z.number()]),
+  marketVolume: z.union([z.string(), z.number()]).optional(),
+});
+
+const pingiPricesResponseSchema = z.object({
+  data: z.record(z.string(), z.unknown()),
+});
+
+const pingiCurrencyInfoResponseSchema = z.object({
+  data: z.array(z.unknown()),
+});
 
 const pingiCoinSchema = z.object({
   symbol: z.string(),
@@ -172,6 +194,42 @@ const normalizePingiToman = (
   return null;
 };
 
+interface PingiTickerInput {
+  pair: string;
+  currency: string;
+  quoteCurrency: string;
+  price: string | number;
+  volume?: string | number;
+}
+
+const buildPingiTicker = (input: PingiTickerInput): MarketTicker | null => {
+  const baseRaw = normalizeIranCurrency(input.currency);
+  const base = baseRaw === "BTC" ? "WBTC" : baseRaw;
+  const quote = normalizeIranCurrency(input.quoteCurrency);
+  const price = toDecimal(input.price);
+  if (!isPositive(price)) {
+    return null;
+  }
+
+  const isIrt = quote === "IRT";
+  const halfSpread = isIrt ? "0.002" : "0.0015";
+  const decimals = isIrt ? 2 : 8;
+  const ask = price.mul(toDecimal(1).plus(halfSpread));
+  const bid = price.mul(toDecimal(1).minus(halfSpread));
+
+  return {
+    pair: input.pair || `${base}_${quote}`,
+    base,
+    quote,
+    bid: formatDecimal(bid, decimals),
+    ask: formatDecimal(ask, decimals),
+    last: formatDecimal(price, decimals),
+    volume24hQuote:
+      input.volume === undefined ? undefined : String(input.volume),
+    source: "live",
+  };
+};
+
 const parseDehydratedMarketsDict = (
   marketsDict: Record<string, unknown>
 ): MarketTicker[] => {
@@ -182,34 +240,46 @@ const parseDehydratedMarketsDict = (
       continue;
     }
     const entry = parsed.data;
-    const baseRaw = normalizeIranCurrency(entry.currency);
-    const base = baseRaw === "BTC" ? "WBTC" : baseRaw;
-    const quote = normalizeIranCurrency(entry.market_to);
-    const price = toDecimal(entry.current_price);
-    if (!isPositive(price)) {
+    const ticker = buildPingiTicker({
+      pair: pairKey,
+      currency: entry.currency,
+      quoteCurrency: entry.market_to,
+      price: entry.current_price,
+      volume: entry.market_volume,
+    });
+    if (ticker) {
+      tickers.push(ticker);
+    }
+  }
+  return tickers;
+};
+
+/** Parses `GET api5.pingi.co/trading/market/prices/` (CORS-open JSON, keys like `USDT_IRT`). */
+export const parsePingiPricesApi = (raw: unknown): MarketTicker[] => {
+  const parsed = pingiPricesResponseSchema.parse(raw);
+  const tickers: MarketTicker[] = [];
+
+  for (const [pairKey, rawEntry] of Object.entries(parsed.data)) {
+    const entry = pingiPriceEntrySchema.safeParse(rawEntry);
+    if (!entry.success) {
       continue;
     }
-
-    const isIrt = quote === "IRT";
-    const halfSpread = isIrt ? "0.002" : "0.0015";
-    const decimals = isIrt ? 2 : 8;
-    const ask = price.mul(toDecimal(1).plus(halfSpread));
-    const bid = price.mul(toDecimal(1).minus(halfSpread));
-
-    tickers.push({
-      pair: pairKey || `${base}_${quote}`,
-      base,
-      quote,
-      bid: formatDecimal(bid, decimals),
-      ask: formatDecimal(ask, decimals),
-      last: formatDecimal(price, decimals),
-      volume24hQuote:
-        entry.market_volume === undefined
-          ? undefined
-          : String(entry.market_volume),
-      source: "live",
+    const [currency, quoteCurrency] = entry.data.market.split("_");
+    if (!currency || !quoteCurrency) {
+      continue;
+    }
+    const ticker = buildPingiTicker({
+      pair: pairKey,
+      currency,
+      quoteCurrency,
+      price: entry.data.currentPrice,
+      volume: entry.data.marketVolume,
     });
+    if (ticker) {
+      tickers.push(ticker);
+    }
   }
+
   return tickers;
 };
 
@@ -325,6 +395,10 @@ const parseFlatFeeList = (rawList: unknown[]): NetworkFeeSchedule[] => {
   return schedules;
 };
 
+/** Parses `GET api5.pingi.co/crypto/currency/info/` (CORS-open JSON, same records as the /fee SSR table). */
+export const parsePingiCurrencyInfoApi = (raw: unknown): NetworkFeeSchedule[] =>
+  parseFlatFeeList(pingiCurrencyInfoResponseSchema.parse(raw).data);
+
 export const parsePingiFeesSsr = (htmlOrJson: string): NetworkFeeSchedule[] => {
   const payload = extractEmbeddedJson(htmlOrJson);
 
@@ -382,6 +456,39 @@ export const parsePingiFeesSsr = (htmlOrJson: string): NetworkFeeSchedule[] => {
   return schedules;
 };
 
+/** Prefers the CORS-open JSON API; falls back to scraping the SSR page (server/CLI only). */
+const loadPingiMarkets = async (
+  runtime: AdapterRuntime
+): Promise<MarketTicker[]> => {
+  try {
+    const json = await fetchJsonWithTimeout(PINGI_PRICES_URL, runtime);
+    const parsed = parsePingiPricesApi(json);
+    if (parsed.length > 0) {
+      return parsed;
+    }
+  } catch {
+    // Fall through to SSR scraping
+  }
+  const html = await fetchTextWithTimeout(PINGI_SSR_COINS_URL, runtime);
+  return parsePingiCoinsSsr(html);
+};
+
+const loadPingiNetworks = async (
+  runtime: AdapterRuntime
+): Promise<NetworkFeeSchedule[]> => {
+  try {
+    const json = await fetchJsonWithTimeout(PINGI_CURRENCY_INFO_URL, runtime);
+    const parsed = parsePingiCurrencyInfoApi(json);
+    if (parsed.length > 0) {
+      return parsed;
+    }
+  } catch {
+    // Fall through to SSR scraping
+  }
+  const html = await fetchTextWithTimeout(PINGI_SSR_FEES_URL, runtime);
+  return parsePingiFeesSsr(html);
+};
+
 export class PingiAdapter implements CexAdapter {
   readonly id = "pingi" as const;
   private readonly breaker = new CircuitBreaker("pingi", "cex");
@@ -398,13 +505,9 @@ export class PingiAdapter implements CexAdapter {
         CACHE_TTL.tickers,
         runtime,
         async () => {
-          const html = await fetchTextWithTimeout(
-            "https://pingi.co/coins",
-            runtime
-          );
-          const parsed = parsePingiCoinsSsr(html);
+          const parsed = await loadPingiMarkets(runtime);
           if (parsed.length === 0) {
-            throw new Error("Empty SSR market payload");
+            throw new Error("Empty Pingi market payload");
           }
           return parsed;
         }
@@ -464,13 +567,9 @@ export class PingiAdapter implements CexAdapter {
         CACHE_TTL.withdrawalFees,
         runtime,
         async () => {
-          const html = await fetchTextWithTimeout(
-            "https://pingi.co/fee",
-            runtime
-          );
-          const parsed = parsePingiFeesSsr(html);
+          const parsed = await loadPingiNetworks(runtime);
           if (parsed.length === 0) {
-            throw new Error("Empty SSR fee payload");
+            throw new Error("Empty Pingi fee payload");
           }
           return parsed;
         }

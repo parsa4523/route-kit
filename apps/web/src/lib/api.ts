@@ -13,10 +13,7 @@ import { ENV } from "@/env";
 const TRAILING_SLASH_REGEX = /\/$/u;
 
 /** Hosts that send no usable browser CORS headers and must go through the proxy. */
-const PROXIED_HOSTS: ReadonlySet<string> = new Set([
-  "api.wallex.ir",
-  "pingi.co",
-]);
+const PROXIED_HOSTS: ReadonlySet<string> = new Set(["api.wallex.ir"]);
 
 /** Bitpin's market list alone is ~3 MB, so allow more than the 3.5s server default. */
 const BROWSER_TIMEOUT_MS = 8000;

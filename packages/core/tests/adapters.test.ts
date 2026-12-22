@@ -9,7 +9,9 @@ import {
   parseKrakenDepth,
   parseKrakenTickers,
   parsePingiCoinsSsr,
+  parsePingiCurrencyInfoApi,
   parsePingiFeesSsr,
+  parsePingiPricesApi,
   parseWallexDepth,
   parseWallexMarkets,
 } from "../src/index";
@@ -277,6 +279,57 @@ describe("Adapter Zod fixture parsers", () => {
     expect(fees[0]?.withdrawFee).toBe("3.5");
     expect(fees[1]?.chain).toBe("ethereum");
     expect(fees[1]?.withdrawFee).toBe("0.002");
+  });
+
+  it("parses Pingi CORS-open JSON API for prices and currency fees", () => {
+    const tickers = parsePingiPricesApi({
+      statusCode: 200,
+      ok: true,
+      data: {
+        USDT_IRT: {
+          market: "USDT_IRT",
+          marketId: 10,
+          marketVolume: "15707354112.17",
+          currentPrice: "293231.0000000000000",
+        },
+        BTC_USDT: {
+          market: "BTC_USDT",
+          marketId: 2,
+          currentPrice: "88000.5",
+        },
+        DEAD_IRT: { market: "DEAD_IRT", currentPrice: "0" },
+        BROKEN: { nope: true },
+      },
+    });
+    expect(tickers.length).toBe(2);
+    const usdtIrt = tickers.find((t) => t.pair === "USDT_IRT");
+    expect(usdtIrt?.base).toBe("USDT");
+    expect(usdtIrt?.quote).toBe("IRT");
+    expect(usdtIrt?.last).toBe("293231");
+    expect(usdtIrt?.source).toBe("live");
+    const btcUsdt = tickers.find((t) => t.pair === "BTC_USDT");
+    expect(btcUsdt?.base).toBe("WBTC");
+
+    const fees = parsePingiCurrencyInfoApi({
+      statusCode: 200,
+      ok: true,
+      data: [
+        {
+          tickerSymbol: "USDT",
+          blockChainTitle: "Tron",
+          blockChainNetwork: "TRC-20",
+          networkFee: "1.2500000000000",
+          minimumWithdraw: "5.0000000000000",
+          depositActive: true,
+          withdrawActive: false,
+        },
+        { tickerSymbol: "BTC", blockChainNetwork: "OMNILAYER" },
+      ],
+    });
+    expect(fees.length).toBe(1);
+    expect(fees[0]?.chain).toBe("tron");
+    expect(fees[0]?.withdrawFee).toBe("1.25");
+    expect(fees[0]?.withdrawActive).toBe(false);
   });
 
   it("parses Kraken tickers and depth snapshots", () => {

@@ -24,7 +24,7 @@ route-kit/
 │   ├── ui/          # @route-kit/ui   — shared shadcn / Base UI + Tailwind v4 components
 │   └── config/      # @route-kit/config — shared TypeScript presets
 └── apps/
-    ├── proxy/       # Tiny allowlisted streaming CORS proxy (Cloudflare Worker) for Wallex + Pingi
+    ├── proxy/       # Tiny allowlisted streaming CORS proxy (Cloudflare Worker) for Wallex
     └── web/         # Vite + React 19 + TanStack Router SPA — runs @route-kit/core in the browser
 ```
 
@@ -37,7 +37,7 @@ bun run dev
 ```
 
 - Web UI: `http://localhost:3001`
-- CORS proxy: `http://localhost:3000` (only needed for live Wallex / Pingi data)
+- CORS proxy: `http://localhost:3000` (only needed for live Wallex data)
 
 ## CLI Usage
 
@@ -57,15 +57,14 @@ bun packages/cli/dist/index.mjs meta
 
 ## Architecture: engine in the browser
 
-The whole routing engine (`@route-kit/core`) runs in the browser. Bitpin, Kraken, Across and the public EVM RPCs send permissive CORS headers, so they are called directly. Wallex (CORS limited to `wallex.ir`) and Pingi (no CORS headers) go through `apps/proxy`, which forwards only an exact allowlist and streams the upstream body without parsing it (well under the Workers Free 10 ms CPU limit).
+The whole routing engine (`@route-kit/core`) runs in the browser. Bitpin, Kraken, Across and the public EVM RPCs send permissive CORS headers, so they are called directly. Pingi is read from its own CORS-open JSON API (`api5.pingi.co`). Only Wallex (CORS limited to `wallex.ir`) goes through `apps/proxy`, which forwards only an exact allowlist and streams the upstream body without parsing it (well under the Workers Free 10 ms CPU limit).
 
 | Proxy request | Upstream |
 | :-- | :-- |
 | `GET /?url=https://api.wallex.ir/v1/markets` | Wallex tickers (10 s edge cache) |
 | `GET /?url=https://api.wallex.ir/v1/depth?symbol=…` | Wallex orderbook (10 s edge cache) |
-| `GET /?url=https://pingi.co/coins` or `/fee` | Pingi SSR tickers / fees (30 s edge cache) |
 
-Set `VITE_PROXY_URL` in `apps/web` to the proxy origin. If unset, Wallex/Pingi are fetched directly, fail CORS and degrade to the versioned fallback snapshots.
+Set `VITE_PROXY_URL` in `apps/web` to the proxy origin. If unset, Wallex is fetched directly, fails CORS and degrades to the versioned fallback snapshots.
 
 ## Testing & Verification
 

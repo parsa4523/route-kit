@@ -1,6 +1,6 @@
 /**
- * Tiny allowlisted CORS proxy for the two venues that do not send browser CORS
- * headers (Wallex allows only its own origin, Pingi sends none).
+ * Tiny allowlisted CORS proxy for the one venue that does not send usable browser
+ * CORS headers (Wallex allows only its own origin).
  *
  * The Worker never parses or buffers upstream payloads: it streams the upstream
  * body straight through, so CPU time stays far below the Workers Free limit.
@@ -19,11 +19,6 @@ export const PROXY_RULES: readonly ProxyRule[] = [
     host: "api.wallex.ir",
     paths: ["/v1/markets", "/v1/depth"],
     ttlSeconds: 10,
-  },
-  {
-    host: "pingi.co",
-    paths: ["/coins", "/fee"],
-    ttlSeconds: 30,
   },
 ] as const;
 

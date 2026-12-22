@@ -59,14 +59,14 @@ describe("CORS proxy worker", () => {
     expect(calls).toEqual(["https://api.wallex.ir/v1/depth?symbol=USDTTMN"]);
   });
 
-  it("proxies pingi html pages", async () => {
+  it("no longer proxies Pingi, whose JSON API already allows browser CORS", async () => {
     const calls: string[] = [];
     const res = await handleProxyRequest(
       buildRequest("https://pingi.co/coins"),
-      okFetch(calls, "<html></html>")
+      okFetch(calls)
     );
-    expect(res.status).toBe(200);
-    expect(await res.text()).toBe("<html></html>");
+    expect(res.status).toBe(403);
+    expect(calls).toHaveLength(0);
   });
 
   it("rejects hosts that are not on the allowlist", async () => {
@@ -117,7 +117,7 @@ describe("CORS proxy worker", () => {
 
   it("rejects non-GET methods", async () => {
     const res = await handleProxyRequest(
-      buildRequest("https://pingi.co/coins", { method: "POST" })
+      buildRequest("https://api.wallex.ir/v1/markets", { method: "POST" })
     );
     expect(res.status).toBe(405);
   });
@@ -132,7 +132,7 @@ describe("CORS proxy worker", () => {
     expect(res.headers.get("access-control-allow-origin")).toBe("*");
 
     const redirect = await handleProxyRequest(
-      buildRequest("https://pingi.co/coins"),
+      buildRequest("https://api.wallex.ir/v1/markets"),
       () =>
         Promise.resolve(
           new Response(null, {
@@ -146,7 +146,7 @@ describe("CORS proxy worker", () => {
 
   it("returns 502 when the upstream is unreachable", async () => {
     const res = await handleProxyRequest(
-      buildRequest("https://pingi.co/fee"),
+      buildRequest("https://api.wallex.ir/v1/depth?symbol=USDTTMN"),
       failingFetch
     );
     expect(res.status).toBe(502);
