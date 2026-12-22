@@ -187,7 +187,11 @@ export class KrakenAdapter implements CexAdapter {
 
   async fetchMarkets(runtime: AdapterRuntime): Promise<MarketTicker[]> {
     if (this.breaker.isOpen()) {
-      runtime.telemetry?.recordDegraded("kraken", "Circuit breaker open", true);
+      runtime.telemetry?.recordDegraded(
+        "kraken",
+        "Circuit breaker open",
+        false
+      );
       return FALLBACK_TICKERS.kraken;
     }
 
@@ -209,7 +213,7 @@ export class KrakenAdapter implements CexAdapter {
       return markets.length > 0 ? markets : FALLBACK_TICKERS.kraken;
     } catch (error) {
       const reason = this.breaker.recordFailure(error);
-      runtime.telemetry?.recordDegraded("kraken", reason, true);
+      runtime.telemetry?.recordDegraded("kraken", reason, false);
       return FALLBACK_TICKERS.kraken;
     }
   }
@@ -221,7 +225,11 @@ export class KrakenAdapter implements CexAdapter {
     runtime: AdapterRuntime
   ): Promise<OrderbookSnapshot | null> {
     if (this.breaker.isOpen()) {
-      runtime.telemetry?.recordDegraded("kraken", "Circuit breaker open", true);
+      runtime.telemetry?.recordDegraded(
+        "kraken",
+        "Circuit breaker open",
+        false
+      );
       return null;
     }
 
@@ -242,7 +250,7 @@ export class KrakenAdapter implements CexAdapter {
       return book;
     } catch (error) {
       const reason = this.breaker.recordFailure(error);
-      runtime.telemetry?.recordDegraded("kraken", reason, true);
+      runtime.telemetry?.recordDegraded("kraken", reason, false);
       return null;
     }
   }

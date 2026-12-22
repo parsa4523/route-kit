@@ -67,41 +67,6 @@ export const parseAcrossSuggestedFees = (raw: unknown): ParsedAcrossQuote => {
   };
 };
 
-const buildFallbackAcrossQuote = (
-  edge: GraphEdge,
-  fromChain: EvmChainId,
-  toChain: EvmChainId,
-  amountIn: Decimal
-): EdgeQuote | null => {
-  const isL1 = fromChain === "ethereum" || toChain === "ethereum";
-  const feeBps = isL1 ? 15 : 8;
-  const feeDec = amountIn.mul(feeBps).div(10_000);
-  const amountOut = amountIn.minus(feeDec);
-  if (!isPositive(amountOut)) {
-    return null;
-  }
-
-  return {
-    edgeId: edge.id,
-    amountIn: formatDecimal(amountIn, 12),
-    amountOut: formatDecimal(amountOut, 12),
-    effectiveRate: formatDecimal(amountOut.div(amountIn), 12),
-    fees: [
-      {
-        kind: "bridge",
-        label: "Across relayer fee (fallback est.)",
-        amount: formatDecimal(feeDec, 8),
-        asset: edge.assetIn,
-        rateBps: feeBps,
-      },
-    ],
-    priceImpactBps: 0,
-    estimatedSeconds: isL1 ? 60 : 20,
-    source: "fallback",
-    warnings: ["Across API unavailable; using fallback relayer estimate."],
-  };
-};
-
 const buildCctpQuote = (
   edge: GraphEdge,
   fromChain: EvmChainId,
@@ -207,9 +172,9 @@ export class BridgeAdapter {
       runtime.telemetry?.recordDegraded(
         "bridge:across",
         "Circuit breaker open",
-        true
+        false
       );
-      return buildFallbackAcrossQuote(edge, fromChain, toChain, amountIn);
+      return null;
     }
 
     const originChainId = EVM_CHAIN_NUMERIC_IDS[fromChain];
@@ -288,8 +253,8 @@ export class BridgeAdapter {
       };
     } catch (error) {
       const reason = this.acrossBreaker.recordFailure(error);
-      runtime.telemetry?.recordDegraded("bridge:across", reason, true);
-      return buildFallbackAcrossQuote(edge, fromChain, toChain, amountIn);
+      runtime.telemetry?.recordDegraded("bridge:across", reason, false);
+      return null;
     }
   }
 

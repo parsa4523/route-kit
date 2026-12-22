@@ -495,7 +495,7 @@ export class PingiAdapter implements CexAdapter {
 
   async fetchMarkets(runtime: AdapterRuntime): Promise<MarketTicker[]> {
     if (this.breaker.isOpen()) {
-      runtime.telemetry?.recordDegraded("pingi", "Circuit breaker open", true);
+      runtime.telemetry?.recordDegraded("pingi", "Circuit breaker open", false);
       return FALLBACK_TICKERS.pingi;
     }
 
@@ -516,7 +516,7 @@ export class PingiAdapter implements CexAdapter {
       return markets;
     } catch (error) {
       const reason = this.breaker.recordFailure(error);
-      runtime.telemetry?.recordDegraded("pingi", reason, true);
+      runtime.telemetry?.recordDegraded("pingi", reason, false);
       return FALLBACK_TICKERS.pingi;
     }
   }
@@ -557,7 +557,7 @@ export class PingiAdapter implements CexAdapter {
 
   async fetchNetworks(runtime: AdapterRuntime): Promise<NetworkFeeSchedule[]> {
     if (this.breaker.isOpen()) {
-      runtime.telemetry?.recordDegraded("pingi", "Circuit breaker open", true);
+      runtime.telemetry?.recordDegraded("pingi", "Circuit breaker open", false);
       return FALLBACK_NETWORK_FEES.pingi;
     }
 
@@ -578,7 +578,7 @@ export class PingiAdapter implements CexAdapter {
       return schedules;
     } catch (error) {
       const reason = this.breaker.recordFailure(error);
-      runtime.telemetry?.recordDegraded("pingi", reason, true);
+      runtime.telemetry?.recordDegraded("pingi", reason, false);
       return FALLBACK_NETWORK_FEES.pingi;
     }
   }

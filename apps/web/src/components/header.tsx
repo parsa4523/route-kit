@@ -47,14 +47,14 @@ const getStatusConfig = (
   if (status === "degraded") {
     const countText =
       degradedCount > 0
-        ? `${degradedCount} ${degradedCount === 1 ? "source" : "sources"} fallback`
-        : "Partial fallback";
+        ? `${degradedCount} ${degradedCount === 1 ? "source" : "sources"} unavailable`
+        : "Partial sources";
     return {
       label: countText,
       dotClass: "bg-amber-400 shadow-[0_0_8px_rgba(251,191,36,0.55)]",
-      headline: "Live routing with partial fallback",
+      headline: "Live routes only (some sources excluded)",
       summary:
-        "Core API is online. One or more upstream feeds used fallback data.",
+        "Routes using unavailable or non-live feeds are excluded from results.",
     };
   }
   if (status === "loading") {
@@ -175,7 +175,7 @@ const Header = ({
                   <div className="flex flex-col gap-1.5 py-2.5">
                     <span className="flex items-center gap-1.5 text-[10px] font-semibold tracking-wider text-amber-400 uppercase">
                       <AlertTriangleIcon className="size-3" />
-                      Last Quote Fallbacks
+                      Excluded Sources
                     </span>
                     {degradedAdapters.map((item) => (
                       <div

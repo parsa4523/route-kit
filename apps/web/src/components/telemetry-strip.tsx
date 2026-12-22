@@ -120,7 +120,7 @@ export const TelemetryStrip = ({ telemetry }: TelemetryStripProps) => {
                 {telemetry.degradedAdapters.map((item) => (
                   <Badge key={item.adapter} variant="destructive">
                     {item.adapter}
-                    {item.usedFallback ? " (fallback)" : ""}
+                    {item.usedFallback ? " (fallback)" : " (excluded)"}
                   </Badge>
                 ))}
               </div>

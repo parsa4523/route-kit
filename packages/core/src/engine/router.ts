@@ -149,13 +149,9 @@ const buildPriceOverridesFromMarkets = (
 ): Record<string, string> => {
   const overrides: Record<string, string> = {};
 
-  // Prefer live exchange tickers first so stale fallback snapshots never distort USD/IRT pricing
   collectUsdTickers(exchangeData, true, overrides);
-  collectUsdTickers(exchangeData, false, overrides);
 
-  const avgIrtPerUsd =
-    collectIrtAverage(exchangeData, true) ??
-    collectIrtAverage(exchangeData, false);
+  const avgIrtPerUsd = collectIrtAverage(exchangeData, true);
 
   if (avgIrtPerUsd && isPositive(avgIrtPerUsd)) {
     overrides.IRT = formatDecimal(ONE.div(avgIrtPerUsd), 10);
@@ -182,43 +178,6 @@ const buildPriceOverridesFromMarkets = (
   }
 
   return overrides;
-};
-
-/**
- * Re-prices fallback-only tickers against the live PriceMap (with a conservative 0.4% spread)
- * without mutating shared static arrays, so degraded exchanges never hallucinate stale arbitrage.
- */
-const repriceFallbackTickers = (
-  exchangeData: Partial<Record<ExchangeId, ExchangeMarketData>>,
-  prices: PriceMap
-): void => {
-  for (const data of Object.values(exchangeData)) {
-    if (!data) {
-      continue;
-    }
-    data.tickers = data.tickers.map((ticker) => {
-      if (ticker.source !== "fallback") {
-        return ticker;
-      }
-      const baseUsd = prices[ticker.base.toUpperCase()];
-      const quoteUsd = prices[ticker.quote.toUpperCase()];
-      if (
-        !baseUsd ||
-        !quoteUsd ||
-        !isPositive(baseUsd) ||
-        !isPositive(quoteUsd)
-      ) {
-        return ticker;
-      }
-      const mid = baseUsd.div(quoteUsd);
-      return {
-        ...ticker,
-        bid: formatDecimal(mid.mul("0.996"), 8),
-        ask: formatDecimal(mid.mul("1.004"), 8),
-        last: formatDecimal(mid, 8),
-      };
-    });
-  }
 };
 
 const quoteCexEdgeFromOrderbook = (
@@ -688,26 +647,8 @@ export class RouteEngine {
               resultMap.set(cacheKey, null);
               return;
             }
-            if (edge.source === "fallback") {
-              const fallback = evaluateEdgeEstimate(
-                edge,
-                amountIn,
-                prices,
-                false
-              );
-              resultMap.set(
-                cacheKey,
-                fallback
-                  ? {
-                      ...fallback,
-                      source: "fallback",
-                      warnings: [
-                        ...fallback.warnings,
-                        `${edge.venue} live market feed unavailable; using re-priced fallback estimate.`,
-                      ],
-                    }
-                  : null
-              );
+            if (edge.source !== "live") {
+              resultMap.set(cacheKey, null);
               return;
             }
             const adapter = this.cexAdapters[edge.exchangeId];
@@ -718,25 +659,7 @@ export class RouteEngine {
               runtime
             );
             if (!book) {
-              const fallback = evaluateEdgeEstimate(
-                edge,
-                amountIn,
-                prices,
-                false
-              );
-              resultMap.set(
-                cacheKey,
-                fallback
-                  ? {
-                      ...fallback,
-                      source: "fallback",
-                      warnings: [
-                        ...fallback.warnings,
-                        `${edge.venue} orderbook unavailable; using ticker fallback.`,
-                      ],
-                    }
-                  : null
-              );
+              resultMap.set(cacheKey, null);
               return;
             }
             fetchedOrderbooks.set(edge.id, book);
@@ -790,14 +713,16 @@ export class RouteEngine {
             adapter.fetchMarkets(runtime),
             adapter.fetchNetworks(runtime),
           ]);
-          exchangeData[exchange] = { tickers, networks };
+          exchangeData[exchange] = {
+            tickers: tickers.filter((t) => t.source === "live"),
+            networks: networks.filter((n) => n.source === "live"),
+          };
         })
       );
     }
 
     const priceOverrides = buildPriceOverridesFromMarkets(exchangeData);
     let prices = createPriceMap(priceOverrides);
-    repriceFallbackTickers(exchangeData, prices);
 
     const customEndpoints = [fromNode, toNode].filter(
       (ep) =>
@@ -926,12 +851,16 @@ export class RouteEngine {
       }
     }
 
+    const liveCandidates = finalCandidates.filter((candidate) =>
+      candidate.quotes.every((q) => q.source === "live")
+    );
+
     const { cheapestId, fastestId } = findTagWinnerIds(
-      finalCandidates,
+      liveCandidates,
       parsedReq.mode
     );
 
-    const routes = finalCandidates
+    const routes = liveCandidates
       .slice(0, parsedReq.maxRoutes)
       .map((candidate, idx) =>
         formatRouteResult(

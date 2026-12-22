@@ -463,11 +463,75 @@ describe("RouteEngine end-to-end with graceful degradation & filter skipping", (
     expect(requestedUrls.some((u) => u.includes("kraken"))).toBe(false);
     expect(requestedUrls.some((u) => u.includes("wallex"))).toBe(true);
 
-    // Should still return a fallback route and report wallex as degraded
-    expect(response.routes.length).toBeGreaterThanOrEqual(1);
-    expect(
-      response.telemetry.degradedAdapters.some((d) => d.adapter === "wallex")
-    ).toBe(true);
-    expect(response.routes[0]?.confidence).not.toBe("live");
+    // Should exclude non-live routes completely and report wallex as degraded
+    expect(response.routes).toHaveLength(0);
+    const wallexDegraded = response.telemetry.degradedAdapters.find(
+      (d) => d.adapter === "wallex"
+    );
+    expect(wallexDegraded).toBeDefined();
+    expect(wallexDegraded?.usedFallback).toBe(false);
+  });
+
+  it("excludes routes whose venue only has fallback withdrawal fees", async () => {
+    const engine = createRouteEngine({
+      cexAdapters: {
+        kraken: {
+          id: "kraken",
+          fetchMarkets: () =>
+            Promise.resolve([
+              {
+                pair: "USDTZUSD",
+                base: "USDT",
+                quote: "USD",
+                bid: "0.9999",
+                ask: "1.0001",
+                last: "1",
+                source: "live",
+              },
+            ]),
+          fetchOrderbook: () =>
+            Promise.resolve({
+              pair: "USDTZUSD",
+              base: "USDT",
+              quote: "USD",
+              asks: [{ price: "1.0001", quantity: "10000" }],
+              bids: [{ price: "0.9999", quantity: "10000" }],
+              timestamp: Date.now(),
+              source: "live",
+            }),
+          fetchNetworks: () =>
+            Promise.resolve([
+              {
+                asset: "USDT",
+                chain: "arbitrum",
+                withdrawFee: "1",
+                minWithdraw: "5",
+                minDeposit: "0",
+                depositActive: true,
+                withdrawActive: true,
+                estimatedWithdrawSeconds: 120,
+                estimatedDepositSeconds: 120,
+                source: "fallback",
+              },
+            ]),
+          getHealth: () => ({
+            adapter: "kraken",
+            kind: "cex",
+            status: "healthy",
+            failures: 0,
+          }),
+        },
+      },
+    });
+
+    const response = await engine.quote({
+      from: "bank:USD",
+      to: "wallet:arbitrum:USDT",
+      amount: "1000",
+      mode: "exact-in",
+      filters: { includeExchanges: ["kraken"] },
+    });
+
+    expect(response.routes).toHaveLength(0);
   });
 });

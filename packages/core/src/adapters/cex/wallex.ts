@@ -115,7 +115,11 @@ export class WallexAdapter implements CexAdapter {
 
   async fetchMarkets(runtime: AdapterRuntime): Promise<MarketTicker[]> {
     if (this.breaker.isOpen()) {
-      runtime.telemetry?.recordDegraded("wallex", "Circuit breaker open", true);
+      runtime.telemetry?.recordDegraded(
+        "wallex",
+        "Circuit breaker open",
+        false
+      );
       return FALLBACK_TICKERS.wallex;
     }
 
@@ -136,7 +140,7 @@ export class WallexAdapter implements CexAdapter {
       return markets.length > 0 ? markets : FALLBACK_TICKERS.wallex;
     } catch (error) {
       const reason = this.breaker.recordFailure(error);
-      runtime.telemetry?.recordDegraded("wallex", reason, true);
+      runtime.telemetry?.recordDegraded("wallex", reason, false);
       return FALLBACK_TICKERS.wallex;
     }
   }
@@ -148,7 +152,11 @@ export class WallexAdapter implements CexAdapter {
     runtime: AdapterRuntime
   ): Promise<OrderbookSnapshot | null> {
     if (this.breaker.isOpen()) {
-      runtime.telemetry?.recordDegraded("wallex", "Circuit breaker open", true);
+      runtime.telemetry?.recordDegraded(
+        "wallex",
+        "Circuit breaker open",
+        false
+      );
       return null;
     }
 
@@ -169,7 +177,7 @@ export class WallexAdapter implements CexAdapter {
       return book;
     } catch (error) {
       const reason = this.breaker.recordFailure(error);
-      runtime.telemetry?.recordDegraded("wallex", reason, true);
+      runtime.telemetry?.recordDegraded("wallex", reason, false);
       return null;
     }
   }

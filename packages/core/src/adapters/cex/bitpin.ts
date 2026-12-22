@@ -374,7 +374,11 @@ export class BitpinAdapter implements CexAdapter {
 
   async fetchMarkets(runtime: AdapterRuntime): Promise<MarketTicker[]> {
     if (this.breaker.isOpen()) {
-      runtime.telemetry?.recordDegraded("bitpin", "Circuit breaker open", true);
+      runtime.telemetry?.recordDegraded(
+        "bitpin",
+        "Circuit breaker open",
+        false
+      );
       return FALLBACK_TICKERS.bitpin;
     }
 
@@ -395,7 +399,7 @@ export class BitpinAdapter implements CexAdapter {
       return markets.length > 0 ? markets : FALLBACK_TICKERS.bitpin;
     } catch (error) {
       const reason = this.breaker.recordFailure(error);
-      runtime.telemetry?.recordDegraded("bitpin", reason, true);
+      runtime.telemetry?.recordDegraded("bitpin", reason, false);
       return FALLBACK_TICKERS.bitpin;
     }
   }
@@ -407,7 +411,11 @@ export class BitpinAdapter implements CexAdapter {
     runtime: AdapterRuntime
   ): Promise<OrderbookSnapshot | null> {
     if (this.breaker.isOpen()) {
-      runtime.telemetry?.recordDegraded("bitpin", "Circuit breaker open", true);
+      runtime.telemetry?.recordDegraded(
+        "bitpin",
+        "Circuit breaker open",
+        false
+      );
       return null;
     }
 
@@ -428,14 +436,18 @@ export class BitpinAdapter implements CexAdapter {
       return book;
     } catch (error) {
       const reason = this.breaker.recordFailure(error);
-      runtime.telemetry?.recordDegraded("bitpin", reason, true);
+      runtime.telemetry?.recordDegraded("bitpin", reason, false);
       return null;
     }
   }
 
   async fetchNetworks(runtime: AdapterRuntime): Promise<NetworkFeeSchedule[]> {
     if (this.breaker.isOpen()) {
-      runtime.telemetry?.recordDegraded("bitpin", "Circuit breaker open", true);
+      runtime.telemetry?.recordDegraded(
+        "bitpin",
+        "Circuit breaker open",
+        false
+      );
       return FALLBACK_NETWORK_FEES.bitpin;
     }
 
@@ -450,7 +462,7 @@ export class BitpinAdapter implements CexAdapter {
       return schedules.length > 0 ? schedules : FALLBACK_NETWORK_FEES.bitpin;
     } catch (error) {
       const reason = this.breaker.recordFailure(error);
-      runtime.telemetry?.recordDegraded("bitpin", reason, true);
+      runtime.telemetry?.recordDegraded("bitpin", reason, false);
       return FALLBACK_NETWORK_FEES.bitpin;
     }
   }
