@@ -4,6 +4,7 @@ import {
   createRouteEngine,
   parseAcrossSuggestedFees,
   parseBitpinCurrencies,
+  parseBitpinCurrencyDetail,
   parseBitpinMarkets,
   parseBitpinOrderbook,
   parseKrakenDepth,
@@ -136,6 +137,55 @@ describe("Adapter Zod fixture parsers", () => {
     expect(nets[0]?.chain).toBe("tron");
     expect(nets[1]?.chain).toBe("arbitrum");
     expect(nets[1]?.withdrawActive).toBe(false);
+
+    const detailNets = parseBitpinCurrencyDetail({
+      code: "USDT",
+      currency_network_settings: [
+        {
+          network: {
+            code: "ARBITRUM",
+            can_deposit: true,
+            can_withdraw: true,
+            deposit_under_maintenance: false,
+            withdraw_under_maintenance: false,
+          },
+          withdraw_commission: "0.60",
+          withdraw_commission_type: "value",
+          min_withdraw: "4.000000000000000000",
+          deposit_under_maintenance: false,
+          withdraw_under_maintenance: false,
+        },
+        {
+          network: {
+            code: "TRX",
+            can_deposit: true,
+            can_withdraw: true,
+            deposit_under_maintenance: false,
+            withdraw_under_maintenance: false,
+          },
+          withdraw_commission: "3.50",
+          withdraw_commission_type: "value",
+          min_withdraw: "7.000000000000000000",
+          deposit_under_maintenance: false,
+          withdraw_under_maintenance: true,
+        },
+        {
+          network: { code: "PLASMA", can_deposit: false, can_withdraw: false },
+          withdraw_commission: "0.00",
+          withdraw_commission_type: "value",
+        },
+      ],
+    });
+    expect(detailNets.length).toBe(2);
+    expect(detailNets[0]?.chain).toBe("arbitrum");
+    expect(detailNets[0]?.withdrawFee).toBe("0.6");
+    expect(detailNets[0]?.minWithdraw).toBe("4");
+    expect(detailNets[0]?.withdrawActive).toBe(true);
+    expect(detailNets[0]?.source).toBe("live");
+    expect(detailNets[1]?.chain).toBe("tron");
+    expect(detailNets[1]?.withdrawFee).toBe("3.5");
+    expect(detailNets[1]?.withdrawActive).toBe(false);
+    expect(detailNets[1]?.source).toBe("live");
   });
 
   it("parses Pingi SSR HTML for coins (including Rial -> IRT) and fee table", () => {

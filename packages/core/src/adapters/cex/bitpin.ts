@@ -5,6 +5,7 @@ import {
   FALLBACK_NETWORK_FEES,
   FALLBACK_TICKERS,
 } from "../../data/cex-fallback";
+import { formatDecimal, toDecimal } from "../../math/decimal";
 import type {
   MarketTicker,
   NetworkFeeSchedule,
@@ -84,6 +85,136 @@ const bitpinCurrenciesResponseSchema = z.union([
   z.object({ results: z.array(bitpinCurrencySchema) }),
   z.array(bitpinCurrencySchema),
 ]);
+
+const bitpinCurrencyNetworkSettingSchema = z.object({
+  network: z.object({
+    code: z.string(),
+    can_deposit: z.boolean().optional(),
+    can_withdraw: z.boolean().optional(),
+    deposit_under_maintenance: z.boolean().optional(),
+    withdraw_under_maintenance: z.boolean().optional(),
+  }),
+  withdraw_commission: z.union([z.string(), z.number()]).optional(),
+  withdraw_commission_type: z.string().optional(),
+  min_withdraw: z.union([z.string(), z.number()]).optional(),
+  deposit_under_maintenance: z.boolean().optional(),
+  withdraw_under_maintenance: z.boolean().optional(),
+});
+
+const bitpinCurrencyDetailResponseSchema = z.object({
+  code: z.string(),
+  currency_network_settings: z
+    .array(bitpinCurrencyNetworkSettingSchema)
+    .optional(),
+});
+
+const BITPIN_CURRENCY_DETAIL_ASSETS = [
+  ...new Set(FALLBACK_NETWORK_FEES.bitpin.map((entry) => entry.asset)),
+];
+
+const formatCleanFee = (raw: string | number | undefined): string => {
+  if (raw === undefined || raw === "") {
+    return "0";
+  }
+  try {
+    return formatDecimal(toDecimal(raw), 8);
+  } catch {
+    return "0";
+  }
+};
+
+/**
+ * Parses `GET https://api.bitpin.ir/v4/mkt/currency-detail/<SYMBOL>/` (CORS-open).
+ * Unlike `v1/mkt/currencies/`, this endpoint includes exact per-network withdrawal
+ * fees, minimums, and live deposit/withdraw maintenance flags.
+ */
+export const parseBitpinCurrencyDetail = (
+  raw: unknown
+): NetworkFeeSchedule[] => {
+  const parsed = bitpinCurrencyDetailResponseSchema.parse(raw);
+  const asset = normalizeIranCurrency(parsed.code);
+  const settings = parsed.currency_network_settings ?? [];
+  const schedules: NetworkFeeSchedule[] = [];
+
+  for (const setting of settings) {
+    if (
+      setting.withdraw_commission_type !== undefined &&
+      setting.withdraw_commission_type !== "value"
+    ) {
+      continue;
+    }
+
+    const chain = normalizeChainName(setting.network.code);
+    if (!chain) {
+      continue;
+    }
+
+    const staticEntry = FALLBACK_NETWORK_FEES.bitpin.find(
+      (item) => item.asset === asset && item.chain === chain
+    );
+
+    const depositActive =
+      (setting.network.can_deposit ?? true) &&
+      !setting.network.deposit_under_maintenance &&
+      !setting.deposit_under_maintenance;
+    const withdrawActive =
+      (setting.network.can_withdraw ?? true) &&
+      !setting.network.withdraw_under_maintenance &&
+      !setting.withdraw_under_maintenance;
+
+    schedules.push({
+      asset,
+      chain,
+      withdrawFee: formatCleanFee(setting.withdraw_commission),
+      minWithdraw: formatCleanFee(setting.min_withdraw),
+      minDeposit: staticEntry?.minDeposit ?? "0",
+      depositActive,
+      withdrawActive,
+      estimatedWithdrawSeconds: chain === "ethereum" ? 300 : 120,
+      estimatedDepositSeconds: chain === "ethereum" ? 300 : 120,
+      source: "live",
+    });
+  }
+
+  return schedules;
+};
+
+const loadBitpinNetworks = async (
+  runtime: AdapterRuntime
+): Promise<NetworkFeeSchedule[]> => {
+  const results = await Promise.allSettled(
+    BITPIN_CURRENCY_DETAIL_ASSETS.map(async (asset) => {
+      const json = await fetchJsonWithTimeout(
+        `https://api.bitpin.ir/v4/mkt/currency-detail/${encodeURIComponent(asset)}/`,
+        runtime
+      );
+      return { asset, schedules: parseBitpinCurrencyDetail(json) };
+    })
+  );
+
+  const combined: NetworkFeeSchedule[] = [];
+  let liveAssets = 0;
+
+  for (const [index, result] of results.entries()) {
+    const asset = BITPIN_CURRENCY_DETAIL_ASSETS[index];
+    if (result.status === "fulfilled" && result.value.schedules.length > 0) {
+      liveAssets += 1;
+      combined.push(...result.value.schedules);
+      continue;
+    }
+    if (asset) {
+      combined.push(
+        ...FALLBACK_NETWORK_FEES.bitpin.filter((item) => item.asset === asset)
+      );
+    }
+  }
+
+  if (liveAssets === 0) {
+    throw new Error("Bitpin currency detail endpoints returned no live data");
+  }
+
+  return combined;
+};
 
 export const parseBitpinMarkets = (raw: unknown): MarketTicker[] => {
   const parsed = bitpinMarketsResponseSchema.parse(raw);
@@ -313,13 +444,7 @@ export class BitpinAdapter implements CexAdapter {
         "cex:bitpin:networks",
         CACHE_TTL.withdrawalFees,
         runtime,
-        async () => {
-          const json = await fetchJsonWithTimeout(
-            "https://api.bitpin.ir/v1/mkt/currencies/",
-            runtime
-          );
-          return parseBitpinCurrencies(json);
-        }
+        () => loadBitpinNetworks(runtime)
       );
       this.breaker.recordSuccess();
       return schedules.length > 0 ? schedules : FALLBACK_NETWORK_FEES.bitpin;
