@@ -1,29 +1,137 @@
+import { createRouteEngine, quoteRequestSchema } from "@route-kit/core";
 import type {
   AdapterHealthStatus,
+  FetchLike,
   QuoteRequest,
   QuoteResponse,
-  RouteFilters,
+  RouteEngine,
   RouteKitMeta,
 } from "@route-kit/core";
-import { hc } from "hono/client";
-import type { AppType } from "server/app";
 
 import { ENV } from "@/env";
 
 const TRAILING_SLASH_REGEX = /\/$/u;
 
-const getServerUrl = (): string => {
+/** Hosts that send no usable browser CORS headers and must go through the proxy. */
+const PROXIED_HOSTS: ReadonlySet<string> = new Set([
+  "api.wallex.ir",
+  "pingi.co",
+]);
+
+/** Bitpin's market list alone is ~3 MB, so allow more than the 3.5s server default. */
+const BROWSER_TIMEOUT_MS = 8000;
+const PROXY_PROBE_TIMEOUT_MS = 2000;
+const PROXY_RETRY_AFTER_MS = 60_000;
+const DEFAULT_MAX_ROUTES = 4;
+const DEFAULT_MAX_HOPS = 5;
+
+const getProxyUrl = (): string | undefined => {
   try {
-    if (ENV.VITE_SERVER_URL) {
-      return ENV.VITE_SERVER_URL.replace(TRAILING_SLASH_REGEX, "");
-    }
+    const raw = ENV.VITE_PROXY_URL;
+    return raw ? raw.replace(TRAILING_SLASH_REGEX, "") : undefined;
   } catch {
     // Fallback when running static preview without varlock env
+    return undefined;
   }
-  return "http://localhost:3000";
 };
 
-export const apiClient = hc<AppType>(getServerUrl());
+const toUrlString = (input: string | URL): string =>
+  typeof input === "string" ? input : input.toString();
+
+const stripForbiddenHeaders = (init?: RequestInit): RequestInit | undefined => {
+  if (!init?.headers) {
+    return init;
+  }
+  // `User-Agent` is ignored by Chromium but triggers a CORS preflight in Firefox.
+  const headers = new Headers(init.headers);
+  headers.delete("User-Agent");
+  return { ...init, headers };
+};
+
+interface ProxyProbe {
+  checkedAt: number;
+  reachable: Promise<boolean>;
+  result?: boolean;
+}
+
+const runProxyProbe = async (
+  proxyUrl: string,
+  probe: ProxyProbe
+): Promise<boolean> => {
+  let reachable = false;
+  try {
+    const res = await fetch(`${proxyUrl}/`, {
+      signal: AbortSignal.timeout(PROXY_PROBE_TIMEOUT_MS),
+    });
+    reachable = res.ok;
+  } catch {
+    reachable = false;
+  }
+  probe.result = reachable;
+  return reachable;
+};
+
+/**
+ * Probes the proxy once so an undeployed or unreachable Worker costs one short
+ * timeout instead of one per Wallex/Pingi request. A failed probe is retried later.
+ */
+const createProxyReachabilityCheck = (proxyUrl: string) => {
+  let current: ProxyProbe | undefined;
+
+  return (): Promise<boolean> => {
+    const now = Date.now();
+    const isStaleFailure =
+      current?.result === false &&
+      now - current.checkedAt > PROXY_RETRY_AFTER_MS;
+
+    if (!current || isStaleFailure) {
+      const probe: ProxyProbe = {
+        checkedAt: now,
+        reachable: Promise.resolve(false),
+      };
+      probe.reachable = runProxyProbe(proxyUrl, probe);
+      current = probe;
+    }
+    return current.reachable;
+  };
+};
+
+const createBrowserFetch = (proxyUrl: string | undefined): FetchLike => {
+  const isProxyReachable = proxyUrl
+    ? createProxyReachabilityCheck(proxyUrl)
+    : undefined;
+
+  return async (input, init) => {
+    const url = toUrlString(input);
+    const safeInit = stripForbiddenHeaders(init);
+    const { hostname } = new URL(url);
+
+    if (!PROXIED_HOSTS.has(hostname)) {
+      return await fetch(url, safeInit);
+    }
+
+    // Skip requests that are guaranteed to fail; adapters degrade to snapshots.
+    if (!proxyUrl || !isProxyReachable) {
+      throw new Error(
+        `${hostname} needs the CORS proxy (VITE_PROXY_URL not set)`
+      );
+    }
+    if (!(await isProxyReachable())) {
+      throw new Error(`${hostname} needs the CORS proxy, which is unreachable`);
+    }
+    return await fetch(`${proxyUrl}/?url=${encodeURIComponent(url)}`, safeInit);
+  };
+};
+
+let engineInstance: RouteEngine | undefined;
+
+const getEngine = (): RouteEngine => {
+  engineInstance ??= createRouteEngine({
+    fetchFn: createBrowserFetch(getProxyUrl()),
+    timeoutMs: BROWSER_TIMEOUT_MS,
+  });
+  return engineInstance;
+};
 
 export interface HealthResponse {
   status: "ok" | "degraded";
@@ -31,94 +139,34 @@ export interface HealthResponse {
   adapters: AdapterHealthStatus[];
 }
 
-export const fetchMeta = async (): Promise<RouteKitMeta> => {
-  const res = await apiClient.api.meta.$get();
-  if (!res.ok) {
-    throw new Error(`Failed to load metadata (${res.status})`);
-  }
-  return (await res.json()) as RouteKitMeta;
-};
+export const fetchMeta = (): Promise<RouteKitMeta> =>
+  Promise.resolve(getEngine().getMeta());
 
-export const fetchHealth = async (): Promise<HealthResponse> => {
-  const res = await apiClient.api.health.$get();
-  if (!res.ok) {
-    throw new Error(`Health check failed (${res.status})`);
-  }
-  return (await res.json()) as HealthResponse;
-};
-
-const applyFilterQueryParams = (
-  query: Record<string, string>,
-  filters: RouteFilters | undefined
-): void => {
-  if (!filters) {
-    return;
-  }
-  if (filters.defiOnly) {
-    query.defiOnly = "true";
-  }
-  if (filters.includeExchanges !== undefined) {
-    query.exchanges = filters.includeExchanges.join(",");
-  }
-  if (filters.excludeExchanges?.length) {
-    query.excludeExchanges = filters.excludeExchanges.join(",");
-  }
-  if (filters.includeChains !== undefined) {
-    query.chains = filters.includeChains.join(",");
-  }
-  if (filters.excludeChains?.length) {
-    query.excludeChains = filters.excludeChains.join(",");
-  }
-  if (filters.includeDexes !== undefined) {
-    query.dexes = filters.includeDexes.join(",");
-  }
-  if (filters.includeBridges !== undefined) {
-    query.bridges = filters.includeBridges.join(",");
-  }
-};
-
-const buildQuoteQuery = (request: QuoteRequest): Record<string, string> => {
-  const query: Record<string, string> = {
-    from: request.from,
-    to: request.to,
-    amount: request.amount,
-    mode: request.mode,
-    rankBy: request.rankBy ?? "cheapest",
-    orderType: request.orderType ?? "taker",
-    maxRoutes: String(request.maxRoutes ?? 4),
-    maxHops: String(request.maxHops ?? 5),
-    includeApprovalGas: request.includeApprovalGas ? "true" : "false",
-  };
-
-  applyFilterQueryParams(query, request.filters);
-
-  if (request.userFeeTiers && Object.keys(request.userFeeTiers).length > 0) {
-    query.feeTiers = JSON.stringify(request.userFeeTiers);
-  }
-  if (request.customRpcs && Object.keys(request.customRpcs).length > 0) {
-    query.rpcs = JSON.stringify(request.customRpcs);
-  }
-
-  return query;
+export const fetchHealth = (): Promise<HealthResponse> => {
+  const adapters = getEngine().getHealth();
+  const anyDegraded = adapters.some((adapter) => adapter.status !== "healthy");
+  return Promise.resolve({
+    status: anyDegraded ? "degraded" : "ok",
+    timestamp: new Date().toISOString(),
+    adapters,
+  });
 };
 
 export const fetchQuote = async (
   request: QuoteRequest
 ): Promise<QuoteResponse> => {
-  const query = buildQuoteQuery(request);
-  const res = await apiClient.api.quote.$get({ query });
-  const payload = (await res.json()) as
-    | QuoteResponse
-    | { error?: string; message?: string; issues?: { message: string }[] };
+  const parsed = quoteRequestSchema.safeParse({
+    ...request,
+    rankBy: request.rankBy ?? "cheapest",
+    orderType: request.orderType ?? "taker",
+    maxRoutes: request.maxRoutes ?? DEFAULT_MAX_ROUTES,
+    maxHops: request.maxHops ?? DEFAULT_MAX_HOPS,
+    includeApprovalGas: request.includeApprovalGas ?? false,
+  });
 
-  if (!res.ok) {
-    const errPayload = payload as {
-      message?: string;
-      issues?: { message: string }[];
-    };
-    const detail = errPayload.issues?.[0]?.message ?? errPayload.message;
-    throw new Error(detail ?? `Quote failed (${res.status})`);
+  if (!parsed.success) {
+    throw new Error(parsed.error.issues[0]?.message ?? "Invalid quote request");
   }
 
-  return payload as QuoteResponse;
+  return await getEngine().quote(parsed.data as QuoteRequest);
 };

@@ -1,11 +1,10 @@
-name: Deploy API (Cloudflare Workers)
+name: Deploy CORS Proxy (Cloudflare Workers)
 
 on:
   push:
     branches: [main]
     paths:
-      - "apps/server/**"
-      - "packages/core/**"
+      - "apps/proxy/**"
   workflow_dispatch:
 
 jobs:
@@ -13,14 +12,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: oven-sh/setup-bun@v2
-        with:
-          bun-version: 1.4.5
-      - run: bun install --frozen-lockfile
-      - run: bun run --cwd packages/core build
       - name: Deploy Worker
         uses: cloudflare/wrangler-action@v3
         with:
           apiToken: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          workingDirectory: apps/server
+          workingDirectory: apps/proxy
           command: deploy

@@ -1,0 +1,6 @@
+{
+  "extends": "@route-kit/config/tsconfig.base.json",
+  "compilerOptions": {
+    "noEmit": true
+  }
+}

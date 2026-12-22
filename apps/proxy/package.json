@@ -1,0 +1,16 @@
+{
+  "name": "proxy",
+  "private": true,
+  "type": "module",
+  "main": "src/worker.ts",
+  "scripts": {
+    "check-types": "tsc --noEmit",
+    "test": "bun test",
+    "dev": "bun run --hot src/index.ts"
+  },
+  "devDependencies": {
+    "@route-kit/config": "workspace:*",
+    "@types/bun": "catalog:",
+    "typescript": "catalog:"
+  }
+}

@@ -28,9 +28,9 @@
     "check-types": "turbo run check-types",
     "test": "turbo run test",
     "dev:web": "turbo run dev -F web --",
-    "dev:server": "turbo run dev -F server --",
-    "env:generate": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/",
-    "postinstall": "varlock codegen --path ./apps/web/ && varlock codegen --path ./apps/server/",
+    "dev:proxy": "turbo run dev -F proxy --",
+    "env:generate": "varlock codegen --path ./apps/web/",
+    "postinstall": "varlock codegen --path ./apps/web/",
     "check": "ultracite check",
     "fix": "ultracite fix"
   },

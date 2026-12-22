@@ -24,8 +24,8 @@ route-kit/
 │   ├── ui/          # @route-kit/ui   — shared shadcn / Base UI + Tailwind v4 components
 │   └── config/      # @route-kit/config — shared TypeScript presets
 └── apps/
-    ├── server/      # Hono API + Cloudflare Workers Edge Cache (CloudflareCacheStore)
-    └── web/         # Vite + React 19 + TanStack Router SPA (typed hc<AppType> client)
+    ├── proxy/       # Tiny allowlisted streaming CORS proxy (Cloudflare Worker) for Wallex + Pingi
+    └── web/         # Vite + React 19 + TanStack Router SPA — runs @route-kit/core in the browser
 ```
 
 ## Quick Start
@@ -37,7 +37,7 @@ bun run dev
 ```
 
 - Web UI: `http://localhost:3001`
-- Hono API: `http://localhost:3000` (`/api/health`, `/api/meta`, `/api/quote`)
+- CORS proxy: `http://localhost:3000` (only needed for live Wallex / Pingi data)
 
 ## CLI Usage
 
@@ -55,21 +55,25 @@ bun packages/cli/dist/index.mjs quote 1000 wallet:arbitrum:USDC wallet:base:ETH 
 bun packages/cli/dist/index.mjs meta
 ```
 
-## API Contract (`apps/server`)
+## Architecture: engine in the browser
 
-| Endpoint | Method | Purpose | Cache |
-| :-- | :-- | :-- | :-- |
-| `/api/health` | `GET` | Liveness + per-adapter circuit-breaker status | `no-store` |
-| `/api/meta` | `GET` | Supported exchanges, chains, DEXs, bridges, fiat rails, presets | `max-age=300` |
-| `/api/quote` | `GET` | Compute top-K routes (`?from=&to=&amount=&mode=&rankBy=&exchanges=&chains=&dexes=&bridges=&defiOnly=`) | `max-age=15, swr=30` |
+The whole routing engine (`@route-kit/core`) runs in the browser. Bitpin, Kraken, Across and the public EVM RPCs send permissive CORS headers, so they are called directly. Wallex (CORS limited to `wallex.ir`) and Pingi (no CORS headers) go through `apps/proxy`, which forwards only an exact allowlist and streams the upstream body without parsing it (well under the Workers Free 10 ms CPU limit).
+
+| Proxy request | Upstream |
+| :-- | :-- |
+| `GET /?url=https://api.wallex.ir/v1/markets` | Wallex tickers (10 s edge cache) |
+| `GET /?url=https://api.wallex.ir/v1/depth?symbol=…` | Wallex orderbook (10 s edge cache) |
+| `GET /?url=https://pingi.co/coins` or `/fee` | Pingi SSR tickers / fees (30 s edge cache) |
+
+Set `VITE_PROXY_URL` in `apps/web` to the proxy origin. If unset, Wallex/Pingi are fetched directly, fail CORS and degrade to the versioned fallback snapshots.
 
 ## Testing & Verification
 
 ```bash
 bun run check        # Ultracite (Oxlint + Oxfmt)
 bun run check-types  # Strict TypeScript across all workspaces
-bun test             # Unit & fixture tests (orderbook, AMM bigint, Dijkstra, LazySP, Exact-Out, Multicall3, Zod fixtures, Hono API, CLI)
-bun run build        # Build core, CLI, server, and web SPA
+bun test             # Unit & fixture tests (orderbook, AMM bigint, Dijkstra, LazySP, Exact-Out, Multicall3, Zod fixtures, CORS proxy, CLI)
+bun run build        # Build core, CLI, and web SPA
 
 # Opt-in live network & public RPC integration test
 LIVE_TESTS=1 bun test
@@ -77,5 +81,5 @@ LIVE_TESTS=1 bun test
 
 ## $0/month Deployment
 
-- **API (`apps/server`):** Cloudflare Workers free tier (`apps/server/wrangler.jsonc`, `.github/workflows/deploy-server.yml`) using `caches.default` Edge Cache.
-- **Web (`apps/web`):** GitHub Pages static SPA (`.github/workflows/deploy-web.yml`) with `VITE_BASE_PATH` and `404.html` SPA fallback.
+- **CORS proxy (`apps/proxy`):** Cloudflare Workers free tier (`apps/proxy/wrangler.jsonc`, `.github/workflows/deploy-proxy.yml`); upstream responses are cached at the edge via `fetch(..., { cf: { cacheTtl } })`.
+- **Web (`apps/web`):** GitHub Pages static SPA (`.github/workflows/deploy-web.yml`) with `VITE_BASE_PATH`, `VITE_PROXY_URL` (repo variable) and `404.html` SPA fallback.
